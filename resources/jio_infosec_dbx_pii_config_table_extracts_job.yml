@@ -7,6 +7,10 @@ resources:
     jio_infosec_dbx_pii_config_table_extracts:
       name: "jio_infosec_dbx_pii_config_table_extracts_${var.env}"
       description: "Extracts PII config tables from different Unity Catalogs"
+      
+      # Run as specified user (defaults to deployment user if not set)
+      run_as:
+        user_name: "${var.run_as_user}"
 
       # Job tasks (using serverless compute)
       tasks:

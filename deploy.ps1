@@ -164,6 +164,9 @@ $SourceTable1 = Read-Host "Source Table 1 [table name, default: pii_tag_column_m
 $SourceTable2 = Read-Host "Source Table 2 [table name, default: pii_tag_mask_mapping]"
 $TargetTable1 = Read-Host "Target Table 1 [catalog.schema.table]"
 $TargetTable2 = Read-Host "Target Table 2 [catalog.schema.table]"
+Write-Host ""
+Write-Host "Run As Configuration (press Enter to use deployment user):" -ForegroundColor Green
+$RunAsUser = Read-Host "Run As User [email, default: deployment user]"
 
 # Build deployment command
 $DeployCmd = "databricks bundle deploy -t $Target"
@@ -184,6 +187,10 @@ if ($TargetTable1) {
 if ($TargetTable2) {
     $VarArgs += "--var"
     $VarArgs += "target_table_2=$TargetTable2"
+}
+if ($RunAsUser) {
+    $VarArgs += "--var"
+    $VarArgs += "run_as_user=$RunAsUser"
 }
 
 Write-Host ""
@@ -206,6 +213,10 @@ $tgt1Display = if ($TargetTable1) { $TargetTable1 } else { "rs01_esprod.default.
 $tgt2Display = if ($TargetTable2) { $TargetTable2 } else { "rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping (default)" }
 Write-Host "    Target 1:    $tgt1Display" -ForegroundColor Cyan
 Write-Host "    Target 2:    $tgt2Display" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "  Run As:" -ForegroundColor Yellow
+$runAsDisplay = if ($RunAsUser) { $RunAsUser } else { "Deployment user (default)" }
+Write-Host "    User:        $runAsDisplay" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "  Command:"
 Write-Host "  $DeployCmd $($VarArgs -join ' ')" -ForegroundColor Blue

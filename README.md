@@ -16,14 +16,50 @@ This solution:
 
 | Source Table | Target Table | Merge Keys |
 |--------------|--------------|------------|
-| `pii_tag_column_mapping` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | catalog_name, schema_name, table_name, column_name |
-| `pii_tag_mask_mapping` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | pii_tag, masking_function, _source_table |
+| `pii_tag_column_mapping` | `infosec_dbx_pii_tag_column_mapping` | catalog_name, schema_name, table_name, column_name |
+| `pii_tag_mask_mapping` | `infosec_dbx_pii_tag_mask_mapping` | pii_tag, masking_function, _source_table |
 
 ---
 
 ## Prerequisites
 
 ### 1. Install Databricks CLI (v0.200+)
+
+#### Option A: Download from GitHub (Recommended for restricted environments)
+
+1. **Download the CLI zip** from GitHub releases:
+   - Go to: https://github.com/databricks/cli/releases
+   - Download the appropriate version for your OS:
+     - macOS (Intel): `databricks_cli_X.X.X_darwin_amd64.zip`
+     - macOS (Apple Silicon): `databricks_cli_X.X.X_darwin_arm64.zip`
+     - Windows: `databricks_cli_X.X.X_windows_amd64.zip`
+     - Linux: `databricks_cli_X.X.X_linux_amd64.zip`
+
+2. **Extract the zip file**:
+   ```bash
+   # macOS/Linux
+   unzip databricks_cli_X.X.X_darwin_arm64.zip -d ~/databricks-cli
+   
+   # Windows (PowerShell)
+   Expand-Archive -Path databricks_cli_X.X.X_windows_amd64.zip -DestinationPath C:\databricks-cli
+   ```
+
+3. **Add to PATH**:
+   ```bash
+   # macOS/Linux - Add to ~/.zshrc or ~/.bashrc
+   echo 'export PATH="$HOME/databricks-cli:$PATH"' >> ~/.zshrc
+   source ~/.zshrc
+   
+   # Windows (PowerShell) - Add to system PATH
+   [Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\databricks-cli", "User")
+   ```
+
+4. **Verify installation**:
+   ```bash
+   databricks --version
+   ```
+
+#### Option B: Using Package Managers
 
 ```bash
 # macOS (using Homebrew)
@@ -105,6 +141,7 @@ databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 | `source_table_2` | `pii_tag_mask_mapping` | Source table name (searched across all catalogs) |
 | `target_table_1` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | Target table (catalog.schema.table) |
 | `target_table_2` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | Target table (catalog.schema.table) |
+| `run_as_user` | Deployment user | User email to run the job as (leave empty to use deployment user) |
 
 ### Custom Parameters
 
