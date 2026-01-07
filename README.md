@@ -85,14 +85,52 @@ pwsh --version
 
 ### 3. Configure Databricks Authentication
 
+#### Option A: Personal Access Token (PAT)
+
 ```bash
-# Configure a profile for your workspace
+# Configure a profile with PAT
 databricks configure --profile <profile-name>
 ```
 
 When prompted:
 - **Databricks Host**: Enter your workspace URL (e.g., `https://adb-xxxx.azuredatabricks.net`)
 - **Token**: Enter your Personal Access Token
+
+#### Option B: Service Principal (Recommended for Production)
+
+1. **Create a Service Principal** in Azure AD or Databricks Account Console
+
+2. **Add credentials to ~/.databrickscfg**:
+   ```ini
+   [my-service-principal]
+   host = https://adb-xxxx.azuredatabricks.net
+   client_id = <service-principal-client-id>
+   client_secret = <service-principal-client-secret>
+   ```
+
+3. **Or use environment variables**:
+   ```bash
+   export DATABRICKS_HOST=https://adb-xxxx.azuredatabricks.net
+   export DATABRICKS_CLIENT_ID=<service-principal-client-id>
+   export DATABRICKS_CLIENT_SECRET=<service-principal-client-secret>
+   ```
+
+4. **Verify authentication**:
+   ```bash
+   databricks auth env --profile my-service-principal
+   ```
+
+#### Option C: Azure CLI Authentication
+
+```bash
+# Login with Azure CLI
+az login
+
+# Configure Databricks to use Azure CLI auth
+databricks configure --profile <profile-name> --azure
+```
+
+**Note**: When deploying with a service principal, provide the SP's application ID (UUID format) as the "Run As Identity" in the deploy script.
 
 ---
 
@@ -141,7 +179,7 @@ databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 | `source_table_2` | `pii_tag_mask_mapping` | Source table name (searched across all catalogs) |
 | `target_table_1` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | Target table (catalog.schema.table) |
 | `target_table_2` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | Target table (catalog.schema.table) |
-| `run_as_user` | **Required** | User principal to run the job as (must be provided during deployment) |
+| `run_as_identity` | **Required** | User email or service principal ID to run the job as |
 
 ### Custom Parameters
 
