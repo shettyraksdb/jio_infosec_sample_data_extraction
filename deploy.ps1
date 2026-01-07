@@ -166,7 +166,7 @@ $TargetTable1 = Read-Host "Target Table 1 [catalog.schema.table]"
 $TargetTable2 = Read-Host "Target Table 2 [catalog.schema.table]"
 Write-Host ""
 Write-Host "Run As Configuration (REQUIRED):" -ForegroundColor Green
-$RunAsUser = Read-Host "Run As User [email - required]"
+$RunAsUser = Read-Host "Run As User [principal - required]"
 
 if (-not $RunAsUser) {
     Write-Host "Error: Run As User is required." -ForegroundColor Red

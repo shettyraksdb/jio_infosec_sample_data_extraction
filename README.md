@@ -141,7 +141,7 @@ databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 | `source_table_2` | `pii_tag_mask_mapping` | Source table name (searched across all catalogs) |
 | `target_table_1` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | Target table (catalog.schema.table) |
 | `target_table_2` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | Target table (catalog.schema.table) |
-| `run_as_user` | **Required** | User email to run the job as (must be provided during deployment) |
+| `run_as_user` | **Required** | User principal to run the job as (must be provided during deployment) |
 
 ### Custom Parameters
 
@@ -200,8 +200,8 @@ PII_extraction/
 
 | Task | Description |
 |------|-------------|
-| `extract_table_1` | Extract `pii_tag_column_mapping` from all catalogs → merge to target |
-| `extract_table_2` | Extract `pii_tag_mask_mapping` from all catalogs → merge to target |
+| `tsk_pii_tag_column_mapping` | Extract `pii_tag_column_mapping` from all catalogs → merge to target |
+| `tsk_pii_tag_mask_mapping` | Extract `pii_tag_mask_mapping` from all catalogs → merge to target |
 
 Both tasks run in parallel using serverless compute.
 

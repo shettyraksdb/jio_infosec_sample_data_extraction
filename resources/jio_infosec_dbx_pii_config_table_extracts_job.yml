@@ -14,18 +14,18 @@ resources:
 
       # Job tasks (using serverless compute)
       tasks:
-        # Task 1: Extract Source 1 to Target 1
-        - task_key: extract_table_1
-          description: "Extract source table 1 to target table 1"
+        # Task: Extract pii_tag_column_mapping
+        - task_key: tsk_pii_tag_column_mapping
+          description: "Extract pii_tag_column_mapping from all catalogs"
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
               source_table: "${var.source_table_1}"
               target_table: "${var.target_table_1}"
 
-        # Task 2: Extract Source 2 to Target 2
-        - task_key: extract_table_2
-          description: "Extract source table 2 to target table 2"
+        # Task: Extract pii_tag_mask_mapping
+        - task_key: tsk_pii_tag_mask_mapping
+          description: "Extract pii_tag_mask_mapping from all catalogs"
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
