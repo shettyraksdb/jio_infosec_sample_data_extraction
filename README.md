@@ -1,6 +1,23 @@
-# jio_infosec_dbx_pii_config_table_extracts - DAB Deployment Guide
+# jio_infosec_dbx_pii_config_table_extracts
 
-This guide provides step-by-step instructions to deploy the PII Config Table Extracts solution using Databricks Asset Bundles (DAB).
+Extracts PII config tables from multiple Unity Catalogs and consolidates them into target tables using Delta MERGE.
+
+---
+
+## Overview
+
+This solution:
+- Scans all accessible Unity Catalogs for specified source tables
+- Extracts and consolidates data from multiple sources
+- Merges data into target tables using configurable key columns
+- Tracks source origin with `_source_table` and `_extract_timestamp` columns
+
+### Tables Processed
+
+| Source Table | Target Table | Merge Keys |
+|--------------|--------------|------------|
+| `pii_tag_column_mapping` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | catalog_name, schema_name, table_name, column_name |
+| `pii_tag_mask_mapping` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | pii_tag, masking_function, _source_table |
 
 ---
 
@@ -20,272 +37,176 @@ curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.s
 databricks --version
 ```
 
-### 2. Configure Authentication
+### 2. Install PowerShell Core (for deploy.ps1)
 
 ```bash
-# Option A: Configure using OAuth (Recommended)
-databricks configure
+# macOS
+brew install powershell/tap/powershell
 
-# Option B: Configure using Personal Access Token
-databricks configure --token
+# Verify
+pwsh --version
+```
+
+### 3. Configure Databricks Authentication
+
+```bash
+# Configure a profile for your workspace
+databricks configure --profile <profile-name>
 ```
 
 When prompted:
 - **Databricks Host**: Enter your workspace URL (e.g., `https://adb-xxxx.azuredatabricks.net`)
-- **Token**: Enter your Personal Access Token (if using token auth)
-
-### 3. Verify Connection
-
-```bash
-databricks auth login --host https://your-workspace-url
-databricks workspace list /
-```
+- **Token**: Enter your Personal Access Token
 
 ---
 
-## Required Parameters
+## Quick Start Deployment
 
-### Environment Variable (Must be set before deployment)
-
-| Variable | Description | Required | Example |
-|----------|-------------|----------|---------|
-| `DATABRICKS_HOST` | Databricks workspace URL | ✅ Yes | `https://adb-xxx.azuredatabricks.net` |
-
-### DAB Variables (3-level namespace: `catalog.schema.table`)
-
-| Parameter | Description | Required | Example |
-|-----------|-------------|----------|---------|
-| `source_table_1` | First source table | Optional* | `catalog1.schema1.table1` |
-| `source_table_2` | Second source table | Optional* | `catalog2.schema2.table2` |
-| `target_table` | Target table | Optional* | `target_cat.target_schema.consolidated` |
-| `env` | Environment name | Optional | `dev` (default) |
-
-*Has default values, but should be overridden with actual table names
-
----
-
-## Deployment Steps
-
-### Step 1: Navigate to Project Directory
+### Option 1: Using Deploy Script (Recommended)
 
 ```bash
-cd "/Users/rakshith.shetty/Desktop/ril/PII extraction"
+# Navigate to project directory
+cd /path/to/PII_extraction
+
+# Run the deployment script
+pwsh ./deploy.ps1
 ```
 
-### Step 2: Set Databricks Host Environment Variable
+The script will:
+1. Display available Databricks profiles
+2. Prompt you to select a profile
+3. Allow you to customize table parameters (or use defaults)
+4. Validate and deploy the bundle
+5. Show the command to run the job
+
+### Option 2: Manual Deployment
 
 ```bash
-# Set the Databricks workspace URL (REQUIRED)
-export DATABRICKS_HOST=https://your-workspace.azuredatabricks.net
-```
-
-### Step 3: Validate the Bundle
-
-```bash
-# Validate with table parameters
-databricks bundle validate -t dev \
-  --var source_table_1=catalog1.schema1.table1 \
-  --var source_table_2=catalog2.schema2.table2 \
-  --var target_table=target_catalog.target_schema.consolidated_table
-```
-
-Expected output:
-```
-Name: jio_infosec_dbx_pii_config_table_extracts
-Target: dev
-Workspace:
-  Host: https://your-workspace.azuredatabricks.net
-  ...
-Validation OK!
-```
-
-### Step 4: Deploy to Development
-
-```bash
-# Deploy with table parameters
-databricks bundle deploy -t dev \
-  --var source_table_1=catalog1.schema1.table1 \
-  --var source_table_2=catalog2.schema2.table2 \
-  --var target_table=target_catalog.target_schema.consolidated_table
-```
-
-This will:
-- Upload notebooks to `/Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts`
-- Create/update the job definition
-- Configure job clusters
-
-### Step 5: Run the Job
-
-```bash
-# Run the job
-databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t dev \
-  --var source_table_1=catalog1.schema1.table1 \
-  --var source_table_2=catalog2.schema2.table2 \
-  --var target_table=target_catalog.target_schema.consolidated_table
-```
-
-### Step 6: Monitor Execution
-
-```bash
-# Check job runs
-databricks jobs list --output table
-
-# View run details (replace with actual run ID)
-databricks runs get --run-id <RUN_ID>
-```
-
-Or monitor in the Databricks UI:
-1. Go to **Workflows** → **Jobs**
-2. Find `jio_infosec_dbx_pii_config_table_extracts_dev`
-3. Click to view run history and logs
-
----
-
-## Using Environment Variables (Recommended)
-
-Set all parameters as environment variables to avoid repeating them:
-
-```bash
-# Set environment variables (DATABRICKS_HOST is required)
-export DATABRICKS_HOST="https://your-workspace.azuredatabricks.net"
-export SOURCE_TABLE_1="table1"
-export SOURCE_TABLE_2="table2"
-export TARGET_TABLE="target_catalog.target_schema.consolidated_table"
+# Set profile
+export DATABRICKS_CONFIG_PROFILE=<your-profile>
 
 # Validate
-databricks bundle validate -t dev \
-  --var source_table_1=$SOURCE_TABLE_1 \
-  --var source_table_2=$SOURCE_TABLE_2 \
-  --var target_table=$TARGET_TABLE
+databricks bundle validate -t prod
 
 # Deploy
-databricks bundle deploy -t dev \
-  --var source_table_1=$SOURCE_TABLE_1 \
-  --var source_table_2=$SOURCE_TABLE_2 \
-  --var target_table=$TARGET_TABLE
+databricks bundle deploy -t prod
 
 # Run
-databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t dev \
-  --var source_table_1=$SOURCE_TABLE_1 \
-  --var source_table_2=$SOURCE_TABLE_2 \
-  --var target_table=$TARGET_TABLE
+databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 ```
 
 ---
 
-## Deployment to Other Environments
+## Deployment Parameters
 
-> **Note:** Ensure `DATABRICKS_HOST` environment variable is set before deploying.
+| Parameter | Default Value | Description |
+|-----------|---------------|-------------|
+| `source_table_1` | `pii_tag_column_mapping` | Source table name (searched across all catalogs) |
+| `source_table_2` | `pii_tag_mask_mapping` | Source table name (searched across all catalogs) |
+| `target_table_1` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | Target table (catalog.schema.table) |
+| `target_table_2` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | Target table (catalog.schema.table) |
 
-### Deploy to Staging
-
-```bash
-databricks bundle deploy -t staging \
-  --var source_table_1=$SOURCE_TABLE_1 \
-  --var source_table_2=$SOURCE_TABLE_2 \
-  --var target_table=$TARGET_TABLE
-```
-
-### Deploy to Production
+### Custom Parameters
 
 ```bash
 databricks bundle deploy -t prod \
-  --var source_table_1=$SOURCE_TABLE_1 \
-  --var source_table_2=$SOURCE_TABLE_2 \
-  --var target_table=$TARGET_TABLE
+  --var source_table_1=my_source_table \
+  --var target_table_1=my_catalog.my_schema.my_target
 ```
 
 ---
 
-## Quick Reference Commands
+## Running the Job
 
-> **Note:** Set `export DATABRICKS_HOST=https://...` before running any command.
+### After Deployment
 
-| Action | Command |
-|--------|---------|
-| Validate | `databricks bundle validate -t <target> --var source_table_1=... --var source_table_2=... --var target_table=...` |
-| Deploy | `databricks bundle deploy -t <target> --var ...` |
-| Run Job | `databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t <target> --var ...` |
-| Destroy | `databricks bundle destroy -t <target>` |
-| Sync | `databricks bundle sync -t <target>` |
-
----
-
-## Troubleshooting
-
-### Error: "DATABRICKS_HOST is not set"
 ```bash
-# You must set the DATABRICKS_HOST environment variable
-export DATABRICKS_HOST=https://your-workspace.azuredatabricks.net
+# Set profile and run
+export DATABRICKS_CONFIG_PROFILE=<your-profile>
+databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 ```
 
-### Error: "Cannot resolve host"
-```bash
-# Check your Databricks host configuration
-databricks auth env
-```
+### Monitor in Databricks UI
 
-### Error: "Authentication failed"
-```bash
-# Re-authenticate
-databricks auth login --host https://your-workspace-url
-```
-
-### Error: "Resource not found"
-```bash
-# Ensure Unity Catalog is enabled and you have access
-# Run this in Databricks to check:
-# SELECT * FROM system.information_schema.catalogs
-```
-
-### View Deployment Logs
-```bash
-# Enable verbose output
-databricks bundle deploy -t dev --verbose
-```
+1. Go to **Workflows** → **Jobs**
+2. Find `jio_infosec_dbx_pii_config_table_extracts_prod`
+3. Click to view run history and logs
 
 ---
 
 ## Project Structure
 
 ```
-PII extraction/
-├── databricks.yml                                              # Main DAB configuration
-├── README.md                                                   # This file
-├── resources/
-│   └── jio_infosec_dbx_pii_config_table_extracts_job.yml      # Job definition
+PII_extraction/
+├── databricks.yml           # Main DAB configuration
+├── deploy.ps1               # PowerShell deployment script
+├── deploy.sh                # Bash deployment script
+├── README.md                # This file
 ├── notebooks/
-│   └── jio_infosec_dbx_pii_config_table_extracts_validate.py  # Step 1: Validate tables
-└── src/
-    └── jio_infosec_dbx_pii_config_table_extracts.py           # Main notebook
+│   └── jio_infosec_dbx_pii_config_table_extracts_consolidate.py  # Main notebook
+└── resources/
+    └── jio_infosec_dbx_pii_config_table_extracts_job.yml         # Job definition
 ```
 
 ### Deployed Workspace Structure
 
 ```
 /Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts/
-├── notebooks/
-│   └── jio_infosec_dbx_pii_config_table_extracts_validate
-├── src/
-│   └── jio_infosec_dbx_pii_config_table_extracts
-└── resources/
-    └── jio_infosec_dbx_pii_config_table_extracts_job
+└── files/
+    └── notebooks/
+        └── jio_infosec_dbx_pii_config_table_extracts_consolidate.py
 ```
 
 ---
 
-## Next Steps
+## Job Tasks
 
-After successful deployment of Step 1:
-1. Run the job to validate source tables exist
-2. Proceed to Step 2: Add consolidation logic
-3. Create the `jio_infosec_dbx_pii_config_table_extracts_consolidate` notebook
+| Task | Description |
+|------|-------------|
+| `extract_table_1` | Extract `pii_tag_column_mapping` from all catalogs → merge to target |
+| `extract_table_2` | Extract `pii_tag_mask_mapping` from all catalogs → merge to target |
+
+Both tasks run in parallel using serverless compute.
+
+---
+
+## How It Works
+
+1. **Discovery**: Queries `system.information_schema.tables` to find all instances of the source table
+2. **Extraction**: Reads data from each accessible source table
+3. **Tagging**: Adds `_source_table` and `_extract_timestamp` columns
+4. **Merge**: Uses Delta MERGE to upsert data based on configured key columns
+
+### Merge Behavior
+
+- **Matching rows**: Updated with new values
+- **New rows**: Inserted
+- **Missing rows in source**: Retained in target (no deletes)
+
+---
+
+## Troubleshooting
+
+### Error: "No merge keys defined for table"
+The source table name doesn't match any configured merge keys. Update `TABLE_MERGE_KEYS` in the consolidate notebook.
+
+### Error: "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE"
+Multiple source rows have the same merge key values. Add more columns to the merge key or deduplicate source data.
+
+### Error: "Authentication failed"
+```bash
+databricks auth login --host https://your-workspace-url
+```
+
+### View Deployment Logs
+```bash
+databricks bundle deploy -t prod --verbose
+```
 
 ---
 
 ## Support
 
-For issues with:
-- **DAB/CLI**: [Databricks CLI Documentation](https://docs.databricks.com/dev-tools/cli/index.html)
-- **Unity Catalog**: [Unity Catalog Documentation](https://docs.databricks.com/data-governance/unity-catalog/index.html)
-- **Asset Bundles**: [DAB Documentation](https://docs.databricks.com/dev-tools/bundles/index.html)
+- [Databricks CLI Documentation](https://docs.databricks.com/dev-tools/cli/index.html)
+- [Unity Catalog Documentation](https://docs.databricks.com/data-governance/unity-catalog/index.html)
+- [DAB Documentation](https://docs.databricks.com/dev-tools/bundles/index.html)
