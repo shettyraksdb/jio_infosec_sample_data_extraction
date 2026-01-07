@@ -266,22 +266,6 @@ Set-Location $ScriptDir
 $env:DATABRICKS_HOST = $SelectedHost
 $env:DATABRICKS_CONFIG_PROFILE = $SelectedProfile
 
-# Check if service principal is used - warn user to modify YAML manually
-if ($IsServicePrincipal) {
-    Write-Host ""
-    Write-Host "WARNING: Service Principal detected." -ForegroundColor Yellow
-    Write-Host "Please ensure the job YAML has 'service_principal_name' instead of 'user_name':" -ForegroundColor Yellow
-    Write-Host "  Edit: resources/jio_infosec_dbx_pii_config_table_extracts_job.yml" -ForegroundColor Yellow
-    Write-Host "  Change: user_name: `"`${var.run_as_user}`"" -ForegroundColor Yellow
-    Write-Host "  To:     service_principal_name: `"`${var.run_as_sp}`"" -ForegroundColor Yellow
-    Write-Host ""
-    $ContinueSP = Read-Host "Have you updated the YAML? (yes/no)"
-    if ($ContinueSP -ne "yes" -and $ContinueSP -ne "y") {
-        Write-Host "Please update the YAML and run again." -ForegroundColor Yellow
-        exit 0
-    }
-}
-
 # Run validation first
 Write-Host "Step 1: Validating bundle..." -ForegroundColor Blue
 try {

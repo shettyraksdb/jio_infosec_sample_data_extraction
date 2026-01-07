@@ -8,9 +8,10 @@ resources:
       name: "jio_infosec_dbx_pii_config_table_extracts_${var.env}"
       description: "Extracts PII config tables from different Unity Catalogs"
       
-      # Run as specified user or service principal (required)
+      # Run as specified user or service principal (one must be provided)
       run_as:
         user_name: "${var.run_as_user}"
+        service_principal_name: "${var.run_as_sp}"
 
       # Job tasks (using serverless compute)
       tasks:
