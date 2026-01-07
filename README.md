@@ -141,7 +141,7 @@ databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
 | `source_table_2` | `pii_tag_mask_mapping` | Source table name (searched across all catalogs) |
 | `target_table_1` | `rs01_esprod.default.infosec_dbx_pii_tag_column_mapping` | Target table (catalog.schema.table) |
 | `target_table_2` | `rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping` | Target table (catalog.schema.table) |
-| `run_as_user` | Deployment user | User email to run the job as (leave empty to use deployment user) |
+| `run_as_user` | **Required** | User email to run the job as (must be provided during deployment) |
 
 ### Custom Parameters
 
