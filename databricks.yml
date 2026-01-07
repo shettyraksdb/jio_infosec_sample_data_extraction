@@ -22,7 +22,11 @@ variables:
     description: "Environment name"
     default: "prod"
   run_as_user:
-    description: "User email to run the job as (required)"
+    description: "User email to run the job as (use this OR run_as_sp)"
+    default: ""
+  run_as_sp:
+    description: "Service principal ID to run the job as (use this OR run_as_user)"
+    default: ""
 
 # Workspace configuration
 # NOTE: Set DATABRICKS_HOST environment variable before deploying

@@ -10,7 +10,7 @@ resources:
       
       # Run as specified user (required)
       run_as:
-        user_name: "${var.run_as_user}"
+        service_principal_name: "${var.run_as_user}"
 
       # Job tasks (using serverless compute)
       tasks:

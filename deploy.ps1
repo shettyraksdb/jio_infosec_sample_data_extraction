@@ -166,10 +166,25 @@ $TargetTable1 = Read-Host "Target Table 1 [catalog.schema.table]"
 $TargetTable2 = Read-Host "Target Table 2 [catalog.schema.table]"
 Write-Host ""
 Write-Host "Run As Configuration (REQUIRED):" -ForegroundColor Green
-$RunAsUser = Read-Host "Run As User [principal - required]"
+Write-Host "  Enter user email (e.g., user@domain.com) or service principal ID (e.g., 12345678-aaaa-bbbb-cccc-1234567890ab)" -ForegroundColor Yellow
+$RunAsIdentity = Read-Host "Run As Identity [required]"
 
-if (-not $RunAsUser) {
-    Write-Host "Error: Run As User is required." -ForegroundColor Red
+if (-not $RunAsIdentity) {
+    Write-Host "Error: Run As Identity is required." -ForegroundColor Red
+    exit 1
+}
+
+# Detect if input is user email or service principal
+$IsServicePrincipal = $false
+$UuidPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+if ($RunAsIdentity -match $UuidPattern) {
+    $IsServicePrincipal = $true
+    Write-Host "  Detected: Service Principal" -ForegroundColor Cyan
+} elseif ($RunAsIdentity -match '@') {
+    $IsServicePrincipal = $false
+    Write-Host "  Detected: User Email" -ForegroundColor Cyan
+} else {
+    Write-Host "Error: Invalid format. Enter email (user@domain.com) or UUID (12345678-aaaa-bbbb-cccc-1234567890ab)" -ForegroundColor Red
     exit 1
 }
 
@@ -193,9 +208,12 @@ if ($TargetTable2) {
     $VarArgs += "--var"
     $VarArgs += "target_table_2=$TargetTable2"
 }
-if ($RunAsUser) {
+if ($IsServicePrincipal) {
     $VarArgs += "--var"
-    $VarArgs += "run_as_user=$RunAsUser"
+    $VarArgs += "run_as_sp=$RunAsIdentity"
+} else {
+    $VarArgs += "--var"
+    $VarArgs += "run_as_user=$RunAsIdentity"
 }
 
 Write-Host ""
@@ -220,7 +238,9 @@ Write-Host "    Target 1:    $tgt1Display" -ForegroundColor Cyan
 Write-Host "    Target 2:    $tgt2Display" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "  Run As:" -ForegroundColor Yellow
-Write-Host "    User:        $RunAsUser" -ForegroundColor Cyan
+$runAsType = if ($IsServicePrincipal) { "Service Principal" } else { "User" }
+Write-Host "    Type:        $runAsType" -ForegroundColor Cyan
+Write-Host "    Identity:    $RunAsIdentity" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "  Command:"
 Write-Host "  $DeployCmd $($VarArgs -join ' ')" -ForegroundColor Blue
@@ -246,6 +266,22 @@ Set-Location $ScriptDir
 $env:DATABRICKS_HOST = $SelectedHost
 $env:DATABRICKS_CONFIG_PROFILE = $SelectedProfile
 
+# Update job YAML based on run_as type
+$JobYamlPath = Join-Path $ScriptDir "resources/jio_infosec_dbx_pii_config_table_extracts_job.yml"
+$JobYamlContent = Get-Content $JobYamlPath -Raw
+$JobYamlBackup = $JobYamlContent
+
+if ($IsServicePrincipal) {
+    # Replace user_name with service_principal_name
+    $JobYamlContent = $JobYamlContent -replace 'user_name: "\$\{var\.run_as_user\}"', 'service_principal_name: "${var.run_as_sp}"'
+} else {
+    # Ensure it's user_name (default)
+    $JobYamlContent = $JobYamlContent -replace 'service_principal_name: "\$\{var\.run_as_sp\}"', 'user_name: "${var.run_as_user}"'
+}
+
+# Write updated YAML
+Set-Content -Path $JobYamlPath -Value $JobYamlContent
+
 # Run validation first
 Write-Host "Step 1: Validating bundle..." -ForegroundColor Blue
 try {
@@ -255,6 +291,8 @@ try {
 }
 catch {
     Write-Host "Validation failed!" -ForegroundColor Red
+    # Restore original job YAML
+    Set-Content -Path $JobYamlPath -Value $JobYamlBackup
     exit 1
 }
 
@@ -267,8 +305,13 @@ try {
 }
 catch {
     Write-Host "Deployment failed!" -ForegroundColor Red
+    # Restore original job YAML
+    Set-Content -Path $JobYamlPath -Value $JobYamlBackup
     exit 1
 }
+
+# Restore original job YAML
+Set-Content -Path $JobYamlPath -Value $JobYamlBackup
 
 Write-Host ""
 Write-Host "===============================================================================" -ForegroundColor Green
@@ -276,6 +319,10 @@ Write-Host "  Deployment completed successfully!" -ForegroundColor Green
 Write-Host "===============================================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "To run the job:"
-Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target" -ForegroundColor Blue
+if ($IsServicePrincipal) {
+    Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target --var run_as_sp=$RunAsIdentity" -ForegroundColor Blue
+} else {
+    Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target --var run_as_user=$RunAsIdentity" -ForegroundColor Blue
+}
 Write-Host ""
 
