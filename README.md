@@ -85,16 +85,15 @@ pwsh --version
 
 ### 3. Configure Databricks Authentication
 
-#### Option A: Personal Access Token (PAT)
+#### Option A: User Authentication (OAuth)
 
 ```bash
-# Configure a profile with PAT
-databricks configure --profile <profile-name>
-```
+# Login with OAuth (opens browser for authentication)
+databricks auth login --host https://adb-xxxx.azuredatabricks.net --profile <profile-name>
 
-When prompted:
-- **Databricks Host**: Enter your workspace URL (e.g., `https://adb-xxxx.azuredatabricks.net`)
-- **Token**: Enter your Personal Access Token
+# Verify authentication
+databricks auth env --profile <profile-name>
+```
 
 #### Option B: Service Principal (Recommended for Production)
 
