@@ -19,10 +19,17 @@ import logging
 from datetime import datetime
 from pyspark.sql.functions import lit, current_timestamp
 from functools import reduce
+from delta.tables import DeltaTable
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+# Table merge key mapping
+TABLE_MERGE_KEYS = {
+    "infosec_dbx_pii_tag_column_mapping": ["catalog_name", "schema_name", "table_name", "column_name"],
+    "infosec_dbx_pii_tag_mask_mapping": ["pii_tag", "masking_function"]
+}
 
 # COMMAND ----------
 
@@ -163,13 +170,35 @@ display(df_combined.limit(10))
 spark.sql(f"USE CATALOG {target_table['catalog']}")
 spark.sql(f"USE SCHEMA {target_table['schema']}")
 
-# Write data
-logger.info(f"Writing {load_result['total_rows']} rows to {target_table['full_name']}")
+# Get merge keys for this table
+merge_keys = TABLE_MERGE_KEYS.get(source_table_name)
 
-df_combined.write \
-    .mode("overwrite") \
-    .option("overwriteSchema", "true") \
-    .saveAsTable(target_table['full_name'])
+if merge_keys:
+    # Use MERGE for tables with defined keys
+    logger.info(f"Merging {load_result['total_rows']} rows to {target_table['full_name']} using keys: {merge_keys}")
+    
+    # Check if target table exists
+    if spark.catalog.tableExists(target_table['full_name']):
+        # Build merge condition
+        merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in merge_keys])
+        
+        # Perform MERGE
+        delta_table = DeltaTable.forName(spark, target_table['full_name'])
+        delta_table.alias("target").merge(
+            df_combined.alias("source"),
+            merge_condition
+        ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
+    else:
+        # Target table doesn't exist, create it
+        logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
+        df_combined.write.format("delta").saveAsTable(target_table['full_name'])
+else:
+    # Fallback to overwrite for tables without defined merge keys
+    logger.info(f"Writing {load_result['total_rows']} rows to {target_table['full_name']} (overwrite mode)")
+    df_combined.write \
+        .mode("overwrite") \
+        .option("overwriteSchema", "true") \
+        .saveAsTable(target_table['full_name'])
 
 # Verify
 target_count = spark.table(target_table['full_name']).count()
@@ -188,9 +217,11 @@ summary = {
     "timestamp": datetime.now().isoformat(),
     "source_table": source_table_name,
     "target_table": target_table["full_name"],
+    "write_mode": "merge" if merge_keys else "overwrite",
+    "merge_keys": merge_keys,
     "sources_loaded": len(load_result["loaded"]),
     "sources_failed": len(load_result["failed"]),
-    "rows_written": target_count,
+    "rows_in_target": target_count,
     "loaded_from": [s["path"] for s in load_result["loaded"]]
 }
 
