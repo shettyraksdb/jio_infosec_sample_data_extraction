@@ -208,13 +208,9 @@ if ($TargetTable2) {
     $VarArgs += "--var"
     $VarArgs += "target_table_2=$TargetTable2"
 }
-if ($IsServicePrincipal) {
-    $VarArgs += "--var"
-    $VarArgs += "run_as_sp=$RunAsIdentity"
-} else {
-    $VarArgs += "--var"
-    $VarArgs += "run_as_user=$RunAsIdentity"
-}
+# Pass identity variable
+$VarArgs += "--var"
+$VarArgs += "run_as_identity=$RunAsIdentity"
 
 Write-Host ""
 Write-Host "===============================================================================" -ForegroundColor Yellow
@@ -266,6 +262,19 @@ Set-Location $ScriptDir
 $env:DATABRICKS_HOST = $SelectedHost
 $env:DATABRICKS_CONFIG_PROFILE = $SelectedProfile
 
+# Modify job YAML based on identity type (user_name vs service_principal_name)
+$JobYamlPath = Join-Path $ScriptDir "resources/jio_infosec_dbx_pii_config_table_extracts_job.yml"
+$JobYamlOriginal = Get-Content $JobYamlPath -Raw
+
+if ($IsServicePrincipal) {
+    $JobYamlModified = $JobYamlOriginal -replace 'user_name: "\$\{var\.run_as_identity\}"', 'service_principal_name: "${var.run_as_identity}"'
+    Write-Host "Configured run_as: service_principal_name" -ForegroundColor Cyan
+} else {
+    $JobYamlModified = $JobYamlOriginal
+    Write-Host "Configured run_as: user_name" -ForegroundColor Cyan
+}
+Set-Content -Path $JobYamlPath -Value $JobYamlModified -NoNewline
+
 # Run validation first
 Write-Host "Step 1: Validating bundle..." -ForegroundColor Blue
 try {
@@ -275,6 +284,8 @@ try {
 }
 catch {
     Write-Host "Validation failed!" -ForegroundColor Red
+    # Restore original YAML
+    Set-Content -Path $JobYamlPath -Value $JobYamlOriginal -NoNewline
     exit 1
 }
 
@@ -287,8 +298,13 @@ try {
 }
 catch {
     Write-Host "Deployment failed!" -ForegroundColor Red
+    # Restore original YAML
+    Set-Content -Path $JobYamlPath -Value $JobYamlOriginal -NoNewline
     exit 1
 }
+
+# Restore original YAML
+Set-Content -Path $JobYamlPath -Value $JobYamlOriginal -NoNewline
 
 Write-Host ""
 Write-Host "===============================================================================" -ForegroundColor Green
@@ -296,10 +312,6 @@ Write-Host "  Deployment completed successfully!" -ForegroundColor Green
 Write-Host "===============================================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "To run the job:"
-if ($IsServicePrincipal) {
-    Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target --var run_as_sp=$RunAsIdentity" -ForegroundColor Blue
-} else {
-    Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target --var run_as_user=$RunAsIdentity" -ForegroundColor Blue
-}
+Write-Host "  `$env:DATABRICKS_HOST='$SelectedHost'; databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t $Target --var run_as_identity=$RunAsIdentity" -ForegroundColor Blue
 Write-Host ""
 
