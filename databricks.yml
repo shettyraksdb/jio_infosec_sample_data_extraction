@@ -1,0 +1,44 @@
+# Databricks Asset Bundle (DAB) Configuration
+# Deploy using: DATABRICKS_HOST=https://your-workspace.azuredatabricks.net databricks bundle deploy
+
+bundle:
+  name: jio_infosec_dbx_pii_config_table_extracts
+
+# Variables for configuration (3-level namespace: catalog.schema.table)
+variables:
+  source_table_1:
+    description: "First source table - PII tag column mapping"
+    default: "pii_tag_column_mapping"
+  source_table_2:
+    description: "Second source table - PII tag mask mapping"
+    default: "pii_tag_mask_mapping"
+  target_table_1:
+    description: "Target table for PII tag column mapping"
+    default: "rs01_esprod.default.infosec_dbx_pii_tag_column_mapping"
+  target_table_2:
+    description: "Target table for PII tag mask mapping"
+    default: "rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping"
+  env:
+    description: "Environment name"
+    default: "prod"
+
+# Workspace configuration
+# NOTE: Set DATABRICKS_HOST environment variable before deploying
+# Example: export DATABRICKS_HOST=https://your-workspace.azuredatabricks.net
+workspace:
+  root_path: /Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts
+
+# Include source files
+include:
+  - resources/*.yml
+
+# Environment targets
+targets:
+  prod:
+    mode: production
+    default: true
+    workspace:
+      root_path: /Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts
+    variables:
+      env: prod
+

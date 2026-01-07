@@ -1,0 +1,53 @@
+# Databricks Job Resource Configuration
+# Job: jio_infosec_dbx_pii_config_table_extracts
+# Compute: Serverless
+
+resources:
+  jobs:
+    jio_infosec_dbx_pii_config_table_extracts:
+      name: "jio_infosec_dbx_pii_config_table_extracts_${var.env}"
+      description: "Extracts PII config tables from different Unity Catalogs"
+
+      # Job tasks (using serverless compute)
+      tasks:
+        # Task 1: Validate Source Tables Exist
+        - task_key: validate_source_tables
+          description: "Validate source tables exist"
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_validate.py
+            base_parameters:
+              source_table_1: "${var.source_table_1}"
+              source_table_2: "${var.source_table_2}"
+              target_table_1: "${var.target_table_1}"
+              target_table_2: "${var.target_table_2}"
+
+        # Task 2: Extract Source 1 to Target 1
+        - task_key: extract_table_1
+          description: "Extract source table 1 to target table 1"
+          depends_on:
+            - task_key: validate_source_tables
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
+            base_parameters:
+              source_table: "${var.source_table_1}"
+              target_table: "${var.target_table_1}"
+
+        # Task 3: Extract Source 2 to Target 2
+        - task_key: extract_table_2
+          description: "Extract source table 2 to target table 2"
+          depends_on:
+            - task_key: validate_source_tables
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
+            base_parameters:
+              source_table: "${var.source_table_2}"
+              target_table: "${var.target_table_2}"
+
+      # Tags
+      tags:
+        project: "jio_infosec_pii_extraction"
+        environment: "${var.env}"
+
+      # Settings
+      timeout_seconds: 3600
+      max_concurrent_runs: 1
