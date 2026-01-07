@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 
 # Table merge key mapping
 TABLE_MERGE_KEYS = {
-    "infosec_dbx_pii_tag_column_mapping": ["catalog_name", "schema_name", "table_name", "column_name"],
-    "infosec_dbx_pii_tag_mask_mapping": ["pii_tag", "masking_function"]
+    "pii_tag_column_mapping": ["catalog_name", "schema_name", "table_name", "column_name"],
+    "pii_tag_mask_mapping": ["pii_tag", "masking_function"]
 }
 
 # COMMAND ----------
@@ -173,10 +173,20 @@ spark.sql(f"USE SCHEMA {target_table['schema']}")
 # Get merge keys for this table
 merge_keys = TABLE_MERGE_KEYS.get(source_table_name)
 
-if merge_keys:
-    # Use MERGE for tables with defined keys
-    logger.info(f"Merging {load_result['total_rows']} rows to {target_table['full_name']} using keys: {merge_keys}")
-    
+if not merge_keys:
+    error_msg = f"No merge keys defined for table '{source_table_name}'"
+    logger.error(error_msg)
+    dbutils.notebook.exit(json.dumps({
+        "status": "FAILED",
+        "source": source_table_name,
+        "target": target_table["full_name"],
+        "error": error_msg
+    }))
+
+# Use MERGE for tables with defined keys
+logger.info(f"Merging {load_result['total_rows']} rows to {target_table['full_name']} using keys: {merge_keys}")
+
+try:
     # Check if target table exists
     if spark.catalog.tableExists(target_table['full_name']):
         # Build merge condition
@@ -192,13 +202,15 @@ if merge_keys:
         # Target table doesn't exist, create it
         logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
         df_combined.write.format("delta").saveAsTable(target_table['full_name'])
-else:
-    # Fallback to overwrite for tables without defined merge keys
-    logger.info(f"Writing {load_result['total_rows']} rows to {target_table['full_name']} (overwrite mode)")
-    df_combined.write \
-        .mode("overwrite") \
-        .option("overwriteSchema", "true") \
-        .saveAsTable(target_table['full_name'])
+except Exception as e:
+    error_msg = f"Merge failed: {clean_error_message(str(e))}"
+    logger.error(error_msg)
+    dbutils.notebook.exit(json.dumps({
+        "status": "FAILED",
+        "source": source_table_name,
+        "target": target_table["full_name"],
+        "error": error_msg
+    }))
 
 # Verify
 target_count = spark.table(target_table['full_name']).count()
@@ -217,7 +229,7 @@ summary = {
     "timestamp": datetime.now().isoformat(),
     "source_table": source_table_name,
     "target_table": target_table["full_name"],
-    "write_mode": "merge" if merge_keys else "overwrite",
+    "write_mode": "merge",
     "merge_keys": merge_keys,
     "sources_loaded": len(load_result["loaded"]),
     "sources_failed": len(load_result["failed"]),
