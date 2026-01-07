@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # Table merge key mapping
 TABLE_MERGE_KEYS = {
     "pii_tag_column_mapping": ["catalog_name", "schema_name", "table_name", "column_name"],
-    "pii_tag_mask_mapping": ["pii_tag", "masking_function"]
+    "pii_tag_mask_mapping": ["pii_tag", "masking_function", "_source_table"]
 }
 
 # COMMAND ----------
