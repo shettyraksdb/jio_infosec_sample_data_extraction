@@ -1,0 +1,18 @@
+{
+  "profiles": [
+    {
+      "name": "workspace-dev",
+      "host": "https://adb-xxxxxxxxxxxx.xx.azuredatabricks.net",
+      "auth_type": "oauth",
+      "comment": "Development workspace"
+    },
+    {
+      "name": "workspace-prod",
+      "host": "https://adb-yyyyyyyyyyyy.yy.azuredatabricks.net",
+      "auth_type": "service_principal",
+      "client_id": "your-client-id-here",
+      "client_secret": "your-client-secret-here",
+      "comment": "Production workspace with service principal"
+    }
+  ]
+}
