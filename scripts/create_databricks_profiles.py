@@ -5,11 +5,13 @@ Create Databricks CLI profiles from a configuration file.
 Usage:
     python create_databricks_profiles.py --config profiles_config.json
     python create_databricks_profiles.py --config profiles_config.json --dry-run
+    python create_databricks_profiles.py --config profiles_config.json --login
 """
 
 import argparse
 import json
 import os
+import subprocess
 import configparser
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -124,6 +126,40 @@ def print_profile_summary(config: configparser.ConfigParser) -> None:
     print("=" * 60)
 
 
+def run_oauth_login(profile: Dict) -> bool:
+    """
+    Run databricks auth login for an OAuth profile.
+    
+    Returns True if successful, False otherwise.
+    """
+    name = profile["name"]
+    host = profile["host"].strip()  # Remove any trailing whitespace
+    
+    print(f"\n  Initiating OAuth login for profile: {name}")
+    print(f"  Host: {host}")
+    print("  " + "-" * 50)
+    
+    cmd = ["databricks", "auth", "login", "--host", host, "--profile", name]
+    
+    try:
+        # Run interactively so user can complete OAuth flow in browser
+        result = subprocess.run(cmd)
+        
+        if result.returncode == 0:
+            print(f"  ✓ OAuth login successful for profile: {name}")
+            return True
+        else:
+            print(f"  ✗ OAuth login failed for profile: {name} (exit code: {result.returncode})")
+            return False
+            
+    except FileNotFoundError:
+        print("  ✗ Error: 'databricks' CLI not found. Please install it first.")
+        return False
+    except Exception as e:
+        print(f"  ✗ Error during OAuth login: {e}")
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Create Databricks CLI profiles from configuration file"
@@ -142,6 +178,11 @@ def main():
         "--output", "-o",
         help="Output path for databrickscfg (default: ~/.databrickscfg)"
     )
+    parser.add_argument(
+        "--login", "-l",
+        action="store_true",
+        help="Run OAuth login for OAuth profiles after creating them"
+    )
     
     args = parser.parse_args()
     
@@ -155,15 +196,23 @@ def main():
     
     # Load existing config
     config = load_existing_config(config_path)
-    print(f"Existing profiles: {len(config.sections())}")
+    existing_count = len(config.sections())
+    print(f"Existing profiles: {existing_count}")
+    
+    # Remove all existing profiles before creating new ones
+    if existing_count > 0:
+        print(f"Removing {existing_count} existing profile(s)...")
+        for section in config.sections():
+            config.remove_section(section)
+        print("All existing profiles removed.")
     
     # Load profiles to create
     profiles_config = load_profiles_config(args.config)
     profiles = profiles_config.get("profiles", [])
-    print(f"Profiles to create/update: {len(profiles)}")
+    print(f"Profiles to create: {len(profiles)}")
     print()
     
-    # Create/update profiles
+    # Create profiles
     print("Processing profiles:")
     print("-" * 40)
     for profile in profiles:
@@ -187,13 +236,40 @@ def main():
     # Print summary
     print_profile_summary(config)
     
-    # Print next steps for OAuth profiles
+    # Handle OAuth profiles
     oauth_profiles = [p for p in profiles if p.get("auth_type") == "oauth"]
     if oauth_profiles:
-        print("\nNEXT STEPS for OAuth profiles:")
-        print("Run the following commands to authenticate:")
-        for p in oauth_profiles:
-            print(f"  databricks auth login --host {p['host']} --profile {p['name']}")
+        if args.login and not args.dry_run:
+            # Run OAuth login for each OAuth profile
+            print("\n" + "=" * 60)
+            print("OAUTH AUTHENTICATION")
+            print("=" * 60)
+            print(f"Running OAuth login for {len(oauth_profiles)} profile(s)...")
+            
+            success_count = 0
+            failed_profiles = []
+            
+            for p in oauth_profiles:
+                if run_oauth_login(p):
+                    success_count += 1
+                else:
+                    failed_profiles.append(p["name"])
+            
+            print("\n" + "-" * 60)
+            print(f"OAuth login summary: {success_count}/{len(oauth_profiles)} successful")
+            
+            if failed_profiles:
+                print(f"\nFailed profiles: {', '.join(failed_profiles)}")
+                print("You can retry manually with:")
+                for p in oauth_profiles:
+                    if p["name"] in failed_profiles:
+                        print(f"  databricks auth login --host {p['host'].strip()} --profile {p['name']}")
+        else:
+            # Print next steps for OAuth profiles
+            print("\nNEXT STEPS for OAuth profiles:")
+            print("Run the following commands to authenticate (or re-run with --login flag):")
+            for p in oauth_profiles:
+                print(f"  databricks auth login --host {p['host'].strip()} --profile {p['name']}")
 
 
 if __name__ == "__main__":

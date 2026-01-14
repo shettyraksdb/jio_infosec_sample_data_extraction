@@ -1,10 +1,8 @@
 # Databricks Asset Bundle (DAB) Configuration
-# Deploy using: DATABRICKS_HOST=https://your-workspace.azuredatabricks.net databricks bundle deploy
-
 bundle:
   name: jio_infosec_dbx_pii_config_table_extracts
 
-# Variables for configuration (3-level namespace: catalog.schema.table)
+# Variables
 variables:
   source_table_1:
     description: "First source table - PII tag column mapping"
@@ -23,24 +21,42 @@ variables:
     default: "prod"
   run_as_identity:
     description: "User email or service principal ID to run the job as (required)"
+  schedule_cron:
+    description: "Quartz cron expression for job schedule (default: daily at 3 AM)"
+    default: "0 0 3 * * ?"
+  schedule_timezone:
+    description: "Timezone for the schedule"
+    default: "Asia/Kolkata"
+  notification_email:
+    description: "Email for failure notifications (leave default to disable)"
+    default: "none@disabled.local"
+  spark_version:
+    description: "Spark version for job cluster"
+    default: "17.3.x-scala2.13"
+  node_type_id:
+    description: "Node type (Azure memory optimized v5)"
+    default: "Standard_E4s_v5"
+  min_workers:
+    description: "Minimum workers for autoscaling"
+    default: "2"
+  max_workers:
+    description: "Maximum workers for autoscaling"
+    default: "8"
 
-# Workspace configuration
-# NOTE: Set DATABRICKS_HOST environment variable before deploying
-# Example: export DATABRICKS_HOST=https://your-workspace.azuredatabricks.net
+# Workspace
 workspace:
-  root_path: /Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts
+  root_path: "/Workspace/Jio_Infosec_Security_Monitoring_Solutions/jio_infosec_dbx_pii_config_table_extracts"
 
-# Include source files
+# Include job configuration
 include:
-  - resources/*.yml
+  - resources/jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
 
-# Environment targets
+# Targets
 targets:
   prod:
     mode: production
     default: true
     workspace:
-      root_path: /Workspace/jio_infosec_soc/jio_infosec_dbx_pii_config_table_extracts
+      root_path: /Workspace/Jio_Infosec_Security_Monitoring_Solutions/jio_infosec_dbx_pii_config_table_extracts
     variables:
       env: prod
-

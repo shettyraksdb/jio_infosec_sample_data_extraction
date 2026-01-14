@@ -1,0 +1,27 @@
+# Databricks bundle state
+.databricks/
+
+# Deployment reports (auto-generated)
+scripts/deployment_report_*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+*.so
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.backup
+*.bak
