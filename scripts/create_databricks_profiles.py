@@ -14,7 +14,7 @@ import os
 import subprocess
 import configparser
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 def get_databricks_config_path() -> Path:

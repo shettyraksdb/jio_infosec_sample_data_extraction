@@ -28,7 +28,7 @@ import sys
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -546,16 +546,24 @@ def list_jobs(profile: str, host: str) -> list:
             capture_output=True,
             text=True,
             env=env,
-            timeout=60
+            timeout=120  # Increased timeout for large workspaces
         )
         if result.returncode != 0:
+            print(f"    [CLEANUP DEBUG] list_jobs failed: {result.stderr[:200] if result.stderr else 'No error message'}")
             return []
         
         data = json.loads(result.stdout)
         if isinstance(data, list):
             return data
         return data.get("jobs", []) if isinstance(data, dict) else []
-    except Exception:
+    except subprocess.TimeoutExpired:
+        print(f"    [CLEANUP DEBUG] list_jobs timed out for {profile}")
+        return []
+    except json.JSONDecodeError as e:
+        print(f"    [CLEANUP DEBUG] JSON parse error: {e}")
+        return []
+    except Exception as e:
+        print(f"    [CLEANUP DEBUG] list_jobs error: {e}")
         return []
 
 
@@ -571,10 +579,16 @@ def delete_job(job_id: int, profile: str, host: str) -> bool:
             capture_output=True,
             text=True,
             env=env,
-            timeout=30
+            timeout=60  # Increased timeout
         )
+        if result.returncode != 0:
+            print(f"    [CLEANUP DEBUG] delete_job {job_id} failed: {result.stderr[:100] if result.stderr else 'No error'}")
         return result.returncode == 0
-    except Exception:
+    except subprocess.TimeoutExpired:
+        print(f"    [CLEANUP DEBUG] delete_job {job_id} timed out")
+        return False
+    except Exception as e:
+        print(f"    [CLEANUP DEBUG] delete_job {job_id} error: {e}")
         return False
 
 
@@ -594,7 +608,10 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
     jobs = list_jobs(profile, host)
     
     if not jobs:
+        print(f"    [CLEANUP DEBUG] No jobs returned from API for {profile}")
         return 0, 0
+    
+    print(f"    [CLEANUP DEBUG] Found {len(jobs)} total jobs in workspace")
     
     # Group jobs by name
     name_to_jobs = defaultdict(list)

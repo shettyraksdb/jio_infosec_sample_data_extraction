@@ -29,9 +29,8 @@ import logging
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
-from pyspark.sql import Row
 from pyspark.sql.types import StructType, StructField, StringType, TimestampType
-from pyspark.sql.functions import lit, current_timestamp, col, to_timestamp
+from pyspark.sql.functions import lit, current_timestamp, col
 from delta.tables import DeltaTable
 
 # Suppress internal logs (py4j, spark internals)
@@ -50,13 +49,14 @@ MERGE_KEYS = ["workspace_name", "catalog_name", "schema_name", "table_name"]
 EXCLUDED_SCHEMAS = {'information_schema', '__internal__', 'default'}
 EXCLUDED_CATALOG_PREFIXES = ('system', '__')
 
-# Schema for sample data
+# Schema for sample data (includes error_msg for failed extractions)
 SAMPLE_SCHEMA = StructType([
     StructField("workspace_name", StringType(), False),
     StructField("catalog_name", StringType(), False),
     StructField("schema_name", StringType(), False),
     StructField("table_name", StringType(), False),
     StructField("sample_data", StringType(), True),
+    StructField("error_msg", StringType(), True),
     StructField("_load_timestamp", TimestampType(), False)
 ])
 
@@ -71,8 +71,9 @@ class ThreadSafeCollector:
     
     def add_result(self, result: dict):
         with self.lock:
+            # Add both successful and failed results to track errors
+            self.results.append(result)
             if result.get("success"):
-                self.results.append(result)
                 self.successful += 1
             else:
                 self.failed += 1
@@ -230,7 +231,7 @@ def write_batch_to_target(results: list, target_table: dict, load_timestamp: dat
     if not results:
         return 0
     
-    # Prepare data with load timestamp
+    # Prepare data with load timestamp (includes both successful and failed extractions)
     rows = []
     for r in results:
         rows.append({
@@ -238,7 +239,8 @@ def write_batch_to_target(results: list, target_table: dict, load_timestamp: dat
             "catalog_name": r["catalog_name"],
             "schema_name": r["schema_name"],
             "table_name": r["table_name"],
-            "sample_data": r["sample_data"],
+            "sample_data": r.get("sample_data"),  # NULL for failed extractions
+            "error_msg": r.get("error"),           # NULL for successful extractions
             "_load_timestamp": load_timestamp
         })
     
@@ -483,11 +485,11 @@ if total_written == 0:
 
 # COMMAND ----------
 
-# Show recent sample data
+# Show recent sample data (including error_msg for failed extractions)
 display(
     spark.table(target_table['full_name'])
     .filter(col("workspace_name") == workspace_name)
-    .select("workspace_name", "catalog_name", "schema_name", "table_name", "_load_timestamp")
+    .select("workspace_name", "catalog_name", "schema_name", "table_name", "error_msg", "_load_timestamp")
     .orderBy(col("_load_timestamp").desc())
     .limit(20)
 )

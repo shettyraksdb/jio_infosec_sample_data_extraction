@@ -12,10 +12,10 @@ variables:
     default: "pii_tag_mask_mapping"
   target_table_1:
     description: "Target table for PII tag column mapping"
-    default: "rs01_esprod.default.infosec_dbx_pii_tag_column_mapping"
+    default: "jio_enterprise_prod.gold.infosec_dbx_pii_tag_column_mapping"
   target_table_2:
     description: "Target table for PII tag mask mapping"
-    default: "rs01_esprod.default.infosec_dbx_pii_tag_mask_mapping"
+    default: "jio_enterprise_prod.gold.infosec_dbx_pii_tag_mask_mapping"
   env:
     description: "Environment name"
     default: "prod"
@@ -48,7 +48,7 @@ variables:
     default: "10"
   target_table_samples:
     description: "Target table for table sample data"
-    default: "rs01_esprod.default.infosec_dbx_table_sample_data"
+    default: "jio_enterprise_prod.gold.infosec_dbx_table_sample_data"
   workspace_name:
     description: "Workspace identifier for tracking sample data source (defaults to profile name)"
     default: ""
