@@ -42,14 +42,27 @@ variables:
   max_workers:
     description: "Maximum workers for autoscaling"
     default: "8"
+  # Table Sample Extraction variables
+  sample_count:
+    description: "Number of sample records to extract per table"
+    default: "10"
+  target_table_samples:
+    description: "Target table for table sample data"
+    default: "rs01_esprod.default.infosec_dbx_table_sample_data"
+  workspace_name:
+    description: "Workspace identifier for tracking sample data source"
+  sample_schedule_cron:
+    description: "Quartz cron expression for table sample job schedule (default: daily at 4 AM)"
+    default: "0 0 4 * * ?"
 
 # Workspace
 workspace:
   root_path: "/Workspace/Jio_Infosec_Security_Monitoring_Solutions/jio_infosec_dbx_pii_config_table_extracts"
 
-# Include job configuration
+# Include job configurations
 include:
   - resources/jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
+  - resources/jio_infosec_dbx_table_sample_extracts_job.yml
 
 # Targets
 targets:

@@ -1,0 +1,57 @@
+# Databricks Job Resource Configuration
+# Job: jio_infosec_dbx_table_sample_extracts
+# Compute: Job Cluster (autoscaling 2-8 workers, memory optimized v5)
+
+resources:
+  jobs:
+    jio_infosec_dbx_table_sample_extracts:
+      name: "jio_infosec_dbx_table_sample_extracts_${var.env}"
+      description: "Extracts sample records from all tables across Unity Catalogs and stores as JSON"
+      
+      # Run as specified user or service principal
+      run_as:
+        user_name: "${var.run_as_identity}"
+
+      # Schedule configuration (default: daily at 4 AM IST - offset from PII extraction)
+      schedule:
+        quartz_cron_expression: "${var.sample_schedule_cron}"
+        timezone_id: "${var.schedule_timezone}"
+        pause_status: UNPAUSED
+
+      # Email notifications on failure
+      email_notifications:
+        on_failure:
+          - "${var.notification_email}"
+
+      # Job cluster with autoscaling (2-8 workers)
+      job_clusters:
+        - job_cluster_key: table_sample_cluster
+          new_cluster:
+            spark_version: "${var.spark_version}"
+            node_type_id: "${var.node_type_id}"
+            autoscale:
+              min_workers: ${var.min_workers}
+              max_workers: ${var.max_workers}
+            data_security_mode: "SINGLE_USER"
+
+      # Job tasks
+      tasks:
+        - task_key: tsk_extract_table_samples
+          description: "Extract sample records from all accessible tables"
+          job_cluster_key: table_sample_cluster
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_table_sample_extracts.py
+            base_parameters:
+              sample_count: "${var.sample_count}"
+              target_table: "${var.target_table_samples}"
+              workspace_name: "${var.workspace_name}"
+
+      # Tags
+      tags:
+        project: "jio_infosec_table_sampling"
+        environment: "${var.env}"
+        compute_type: "job_cluster_autoscale"
+
+      # Settings
+      timeout_seconds: 7200
+      max_concurrent_runs: 1
