@@ -5,7 +5,9 @@
 # MAGIC Extracts N sample records from all accessible tables across Unity Catalogs
 # MAGIC and consolidates into a single target table with JSON-formatted sample data.
 # MAGIC 
-# MAGIC Excludes system tables and information_schema tables.
+# MAGIC Features:
+# MAGIC - Parallel processing for faster extraction
+# MAGIC - Excludes system tables and information_schema tables
 
 # COMMAND ----------
 
@@ -13,6 +15,7 @@
 dbutils.widgets.text("sample_count", "10", "Number of sample records per table")
 dbutils.widgets.text("target_table", "catalog.schema.table", "Target Table (catalog.schema.table)")
 dbutils.widgets.text("workspace_name", "workspace", "Workspace identifier")
+dbutils.widgets.text("max_workers", "10", "Maximum parallel workers for extraction")
 
 # COMMAND ----------
 
@@ -20,12 +23,19 @@ import re
 import json
 import logging
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Lock
 from pyspark.sql import Row
 from pyspark.sql.types import StructType, StructField, StringType, TimestampType
 from pyspark.sql.functions import lit, current_timestamp
 from delta.tables import DeltaTable
 
-# Configure logging
+# Suppress internal logs (py4j, spark internals)
+logging.getLogger("py4j").setLevel(logging.ERROR)
+logging.getLogger("py4j.java_gateway").setLevel(logging.ERROR)
+logging.getLogger("pyspark").setLevel(logging.WARNING)
+
+# Configure application logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
@@ -35,6 +45,17 @@ MERGE_KEYS = ["workspace_name", "catalog_name", "schema_name", "table_name"]
 # Schemas/catalogs to exclude
 EXCLUDED_SCHEMAS = {'information_schema', '__internal__', 'default'}
 EXCLUDED_CATALOG_PREFIXES = ('system', '__')
+
+# Thread-safe counters
+class Counter:
+    def __init__(self):
+        self.value = 0
+        self.lock = Lock()
+    
+    def increment(self):
+        with self.lock:
+            self.value += 1
+            return self.value
 
 # COMMAND ----------
 
@@ -121,11 +142,12 @@ def discover_tables() -> list:
         return []
 
 
-def extract_sample_as_json(table_info: dict, sample_count: int) -> dict:
+def extract_sample_as_json(table_info: dict, sample_count: int, workspace_name: str) -> dict:
     """
     Extract N sample records from a table and convert to JSON.
     
     Returns dict with sample_data (JSON string) or error.
+    Thread-safe for parallel execution.
     """
     full_path = table_info["full_path"]
     
@@ -139,6 +161,10 @@ def extract_sample_as_json(table_info: dict, sample_count: int) -> dict:
         
         return {
             "success": True,
+            "workspace_name": workspace_name,
+            "catalog_name": table_info["catalog"],
+            "schema_name": table_info["schema"],
+            "table_name": table_info["table"],
             "sample_data": sample_json,
             "row_count": len(json_rows)
         }
@@ -146,10 +172,67 @@ def extract_sample_as_json(table_info: dict, sample_count: int) -> dict:
     except Exception as e:
         return {
             "success": False,
+            "workspace_name": workspace_name,
+            "catalog_name": table_info["catalog"],
+            "schema_name": table_info["schema"],
+            "table_name": table_info["table"],
             "error": clean_error_message(str(e)),
             "sample_data": None,
             "row_count": 0
         }
+
+
+def extract_samples_parallel(tables: list, sample_count: int, workspace_name: str, max_workers: int) -> tuple:
+    """
+    Extract samples from tables in parallel using ThreadPoolExecutor.
+    
+    Returns tuple of (results_list, successful_count, failed_count)
+    """
+    results = []
+    successful = Counter()
+    failed = Counter()
+    total = len(tables)
+    processed = Counter()
+    
+    def process_table(table_info):
+        result = extract_sample_as_json(table_info, sample_count, workspace_name)
+        count = processed.increment()
+        
+        # Log progress every 100 tables
+        if count % 100 == 0:
+            logger.info(f"Progress: {count}/{total} tables processed")
+        
+        return result
+    
+    logger.info(f"Starting parallel extraction with {max_workers} workers for {total} tables")
+    
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        # Submit all tasks
+        future_to_table = {
+            executor.submit(process_table, table_info): table_info 
+            for table_info in tables
+        }
+        
+        # Collect results as they complete
+        for future in as_completed(future_to_table):
+            try:
+                result = future.result()
+                if result["success"]:
+                    results.append({
+                        "workspace_name": result["workspace_name"],
+                        "catalog_name": result["catalog_name"],
+                        "schema_name": result["schema_name"],
+                        "table_name": result["table_name"],
+                        "sample_data": result["sample_data"]
+                    })
+                    successful.increment()
+                else:
+                    failed.increment()
+            except Exception as e:
+                failed.increment()
+                logger.debug(f"Extraction error: {clean_error_message(str(e))}")
+    
+    return results, successful.value, failed.value
 
 # COMMAND ----------
 
@@ -157,10 +240,12 @@ def extract_sample_as_json(table_info: dict, sample_count: int) -> dict:
 sample_count = int(dbutils.widgets.get("sample_count").strip())
 target_table = parse_target_table(dbutils.widgets.get("target_table"))
 workspace_name = dbutils.widgets.get("workspace_name").strip()
+max_workers = int(dbutils.widgets.get("max_workers").strip())
 
 logger.info(f"Workspace: {workspace_name}")
 logger.info(f"Sample count per table: {sample_count}")
 logger.info(f"Target table: {target_table['full_name']}")
+logger.info(f"Max parallel workers: {max_workers}")
 
 # COMMAND ----------
 
@@ -187,35 +272,22 @@ logger.info(f"Discovered {len(tables)} tables to sample")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Extract Samples
+# MAGIC ## Extract Samples (Parallel Processing)
 
 # COMMAND ----------
 
-# Extract samples from each table
-results = []
-successful = 0
-failed = 0
+# Extract samples from tables in parallel
+start_time = datetime.now()
 
-for i, table_info in enumerate(tables):
-    if (i + 1) % 100 == 0:
-        logger.info(f"Progress: {i + 1}/{len(tables)} tables processed")
-    
-    extraction = extract_sample_as_json(table_info, sample_count)
-    
-    if extraction["success"]:
-        results.append({
-            "workspace_name": workspace_name,
-            "catalog_name": table_info["catalog"],
-            "schema_name": table_info["schema"],
-            "table_name": table_info["table"],
-            "sample_data": extraction["sample_data"]
-        })
-        successful += 1
-    else:
-        failed += 1
-        logger.debug(f"  ✗ {table_info['full_path']}: {extraction['error']}")
+results, successful, failed = extract_samples_parallel(
+    tables=tables,
+    sample_count=sample_count,
+    workspace_name=workspace_name,
+    max_workers=max_workers
+)
 
-logger.info(f"Extraction complete: {successful} successful, {failed} failed out of {len(tables)} tables")
+extraction_duration = (datetime.now() - start_time).total_seconds()
+logger.info(f"Extraction complete in {extraction_duration:.1f}s: {successful} successful, {failed} failed out of {len(tables)} tables")
 
 # COMMAND ----------
 
@@ -315,9 +387,11 @@ summary = {
     "workspace_name": workspace_name,
     "target_table": target_table["full_name"],
     "sample_count_per_table": sample_count,
+    "max_workers": max_workers,
     "tables_discovered": len(tables),
     "tables_sampled": successful,
     "tables_failed": failed,
+    "extraction_duration_seconds": round(extraction_duration, 1),
     "rows_in_target": target_count
 }
 

@@ -45,6 +45,7 @@ resources:
               sample_count: "${var.sample_count}"
               target_table: "${var.target_table_samples}"
               workspace_name: "${var.workspace_name}"
+              max_workers: "${var.sample_max_workers}"
 
       # Tags
       tags:

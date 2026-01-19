@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -628,6 +629,10 @@ def deploy_to_workspace(
                 error_preview = (destroy_stderr or destroy_stdout or "")[:100]
                 print(f"  ⚠ Destroy warning (continuing): {error_preview}")
             
+            # Wait for resources to be fully deleted from Databricks
+            print(f"  [RETRY] Waiting 30 seconds for cleanup to complete...")
+            time.sleep(30)
+            
             # Retry deployment
             print(f"  [RETRY 2/2] Retrying deployment...")
             success, stdout, stderr = deploy_bundle(
@@ -692,14 +697,18 @@ def deploy_to_all_workspaces(
         print(f"\nDeploying to {len(profiles)} workspaces in parallel (max workers: {max_workers})")
         
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
+            futures = {}
+            for profile, host in profiles.items():
+                # Auto-set workspace_name from profile if not provided
+                profile_vars = variables.copy()
+                if not profile_vars.get("workspace_name"):
+                    profile_vars["workspace_name"] = profile
+                
+                futures[executor.submit(
                     deploy_to_workspace,
-                    profile, host, target, bundle_path, variables,
+                    profile, host, target, bundle_path, profile_vars,
                     dry_run, skip_validation, force
-                ): profile
-                for profile, host in profiles.items()
-            }
+                )] = profile
             
             for future in as_completed(futures):
                 profile = futures[future]
@@ -724,8 +733,13 @@ def deploy_to_all_workspaces(
         print(f"\nDeploying to {len(profiles)} workspaces sequentially")
         
         for profile, host in profiles.items():
+            # Auto-set workspace_name from profile if not provided
+            profile_vars = variables.copy()
+            if not profile_vars.get("workspace_name"):
+                profile_vars["workspace_name"] = profile
+            
             result = deploy_to_workspace(
-                profile, host, target, bundle_path, variables,
+                profile, host, target, bundle_path, profile_vars,
                 dry_run, skip_validation, force
             )
             results.append(result)

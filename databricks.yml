@@ -50,10 +50,14 @@ variables:
     description: "Target table for table sample data"
     default: "rs01_esprod.default.infosec_dbx_table_sample_data"
   workspace_name:
-    description: "Workspace identifier for tracking sample data source"
+    description: "Workspace identifier for tracking sample data source (defaults to profile name)"
+    default: ""
   sample_schedule_cron:
     description: "Quartz cron expression for table sample job schedule (default: daily at 4 AM)"
     default: "0 0 4 * * ?"
+  sample_max_workers:
+    description: "Maximum parallel workers for sample extraction"
+    default: "10"
 
 # Workspace
 workspace:
