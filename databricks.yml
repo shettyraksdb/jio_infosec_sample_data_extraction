@@ -35,10 +35,10 @@ variables:
     default: "17.3.x-scala2.13"
   node_type_id:
     description: "Node type (Azure memory optimized v5)"
-    default: "Standard_E4s_v5"
+    default: "Standard_E8s_v5"
   min_workers:
     description: "Minimum workers for autoscaling"
-    default: "2"
+    default: "1"
   max_workers:
     description: "Maximum workers for autoscaling"
     default: "8"
@@ -58,6 +58,12 @@ variables:
   sample_max_workers:
     description: "Maximum parallel workers for sample extraction"
     default: "10"
+  sample_batch_size:
+    description: "Number of tables to process before writing to target"
+    default: "1000"
+  sample_retention_days:
+    description: "Days to retain sample data (older data will be deleted)"
+    default: "90"
 
 # Workspace
 workspace:

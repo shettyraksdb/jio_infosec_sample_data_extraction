@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -529,6 +530,113 @@ def is_state_conflict_error(error_msg: str, stdout: str = "", stderr: str = "") 
     return any(pattern in full_output for pattern in state_conflict_patterns)
 
 
+# =============================================================================
+# DUPLICATE JOB CLEANUP
+# =============================================================================
+
+def list_jobs(profile: str, host: str) -> list:
+    """List all jobs in the workspace."""
+    env = os.environ.copy()
+    env["DATABRICKS_CONFIG_PROFILE"] = profile
+    env["DATABRICKS_HOST"] = host
+    
+    try:
+        result = subprocess.run(
+            ["databricks", "jobs", "list", "--output", "json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60
+        )
+        if result.returncode != 0:
+            return []
+        
+        data = json.loads(result.stdout)
+        if isinstance(data, list):
+            return data
+        return data.get("jobs", []) if isinstance(data, dict) else []
+    except Exception:
+        return []
+
+
+def delete_job(job_id: int, profile: str, host: str) -> bool:
+    """Delete a job by ID."""
+    env = os.environ.copy()
+    env["DATABRICKS_CONFIG_PROFILE"] = profile
+    env["DATABRICKS_HOST"] = host
+    
+    try:
+        result = subprocess.run(
+            ["databricks", "jobs", "delete", str(job_id)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infosec") -> Tuple[int, int]:
+    """
+    Find and delete duplicate jobs, keeping the most recently created one.
+    
+    Args:
+        profile: Databricks CLI profile name
+        host: Databricks workspace host URL
+        job_prefix: Filter jobs by name prefix
+        
+    Returns:
+        Tuple of (deleted_count, failed_count)
+    """
+    # List all jobs
+    jobs = list_jobs(profile, host)
+    
+    if not jobs:
+        return 0, 0
+    
+    # Group jobs by name
+    name_to_jobs = defaultdict(list)
+    for job in jobs:
+        job_name = job.get("settings", {}).get("name", "")
+        job_id = job.get("job_id")
+        created_time = job.get("created_time", 0)
+        
+        # Filter by prefix
+        if job_prefix and not job_name.startswith(job_prefix):
+            continue
+        
+        if job_name and job_id:
+            name_to_jobs[job_name].append({
+                "job_id": job_id,
+                "created_time": created_time,
+                "name": job_name
+            })
+    
+    # Find and delete duplicates
+    deleted = 0
+    failed = 0
+    
+    for job_name, job_list in name_to_jobs.items():
+        if len(job_list) <= 1:
+            continue  # No duplicates
+        
+        # Sort by created_time descending (newest first)
+        job_list.sort(key=lambda x: x["created_time"], reverse=True)
+        
+        # Delete all except the newest (first one)
+        for job in job_list[1:]:
+            if delete_job(job["job_id"], profile, host):
+                print(f"    Deleted duplicate job: {job['job_id']} ({job_name})")
+                deleted += 1
+            else:
+                print(f"    Failed to delete: {job['job_id']} ({job_name})")
+                failed += 1
+    
+    return deleted, failed
+
+
 def deploy_to_workspace(
     profile: str,
     host: str,
@@ -644,6 +752,17 @@ def deploy_to_workspace(
     
     if success:
         print(f"  ✓ Deployment successful ({duration:.1f}s)")
+        
+        # Cleanup duplicate jobs after successful deployment
+        print(f"  [CLEANUP] Checking for duplicate jobs...")
+        deleted, failed = cleanup_duplicate_jobs(profile, host, job_prefix="jio_infosec")
+        if deleted > 0:
+            print(f"  ✓ Cleanup complete: {deleted} duplicate(s) removed")
+        elif failed > 0:
+            print(f"  ⚠ Cleanup: {failed} deletion(s) failed")
+        else:
+            print(f"  ✓ No duplicates found")
+        
         return DeploymentResult(
             profile=profile,
             host=host,

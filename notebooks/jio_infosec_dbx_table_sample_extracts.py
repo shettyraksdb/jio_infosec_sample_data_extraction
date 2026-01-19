@@ -7,7 +7,9 @@
 # MAGIC 
 # MAGIC Features:
 # MAGIC - Parallel processing for faster extraction
+# MAGIC - Incremental writes every 1000 tables (prevents data loss on failure)
 # MAGIC - Excludes system tables and information_schema tables
+# MAGIC - Housekeeping: automatic cleanup of data older than retention period
 
 # COMMAND ----------
 
@@ -16,18 +18,20 @@ dbutils.widgets.text("sample_count", "10", "Number of sample records per table")
 dbutils.widgets.text("target_table", "catalog.schema.table", "Target Table (catalog.schema.table)")
 dbutils.widgets.text("workspace_name", "workspace", "Workspace identifier")
 dbutils.widgets.text("max_workers", "10", "Maximum parallel workers for extraction")
+dbutils.widgets.text("batch_size", "1000", "Number of tables to process before writing")
+dbutils.widgets.text("retention_days", "90", "Days to retain data (older data will be deleted)")
 
 # COMMAND ----------
 
 import re
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
 from pyspark.sql import Row
 from pyspark.sql.types import StructType, StructField, StringType, TimestampType
-from pyspark.sql.functions import lit, current_timestamp
+from pyspark.sql.functions import lit, current_timestamp, col, to_timestamp
 from delta.tables import DeltaTable
 
 # Suppress internal logs (py4j, spark internals)
@@ -46,16 +50,44 @@ MERGE_KEYS = ["workspace_name", "catalog_name", "schema_name", "table_name"]
 EXCLUDED_SCHEMAS = {'information_schema', '__internal__', 'default'}
 EXCLUDED_CATALOG_PREFIXES = ('system', '__')
 
-# Thread-safe counters
-class Counter:
+# Schema for sample data
+SAMPLE_SCHEMA = StructType([
+    StructField("workspace_name", StringType(), False),
+    StructField("catalog_name", StringType(), False),
+    StructField("schema_name", StringType(), False),
+    StructField("table_name", StringType(), False),
+    StructField("sample_data", StringType(), True),
+    StructField("_load_timestamp", TimestampType(), False)
+])
+
+# Thread-safe counters and results collector
+class ThreadSafeCollector:
     def __init__(self):
-        self.value = 0
+        self.results = []
+        self.successful = 0
+        self.failed = 0
+        self.processed = 0
         self.lock = Lock()
     
-    def increment(self):
+    def add_result(self, result: dict):
         with self.lock:
-            self.value += 1
-            return self.value
+            if result.get("success"):
+                self.results.append(result)
+                self.successful += 1
+            else:
+                self.failed += 1
+            self.processed += 1
+            return self.processed
+    
+    def get_and_clear_results(self) -> list:
+        with self.lock:
+            results = self.results.copy()
+            self.results = []
+            return results
+    
+    def get_counts(self) -> tuple:
+        with self.lock:
+            return self.successful, self.failed, self.processed
 
 # COMMAND ----------
 
@@ -181,22 +213,125 @@ def extract_sample_as_json(table_info: dict, sample_count: int, workspace_name: 
             "row_count": 0
         }
 
+# COMMAND ----------
 
-def extract_samples_parallel(tables: list, sample_count: int, workspace_name: str, max_workers: int) -> tuple:
+def write_batch_to_target(results: list, target_table: dict, load_timestamp: datetime) -> int:
     """
-    Extract samples from tables in parallel using ThreadPoolExecutor.
+    Write a batch of results to the target table using MERGE.
     
-    Returns tuple of (results_list, successful_count, failed_count)
+    Args:
+        results: List of sample results to write
+        target_table: Parsed target table info
+        load_timestamp: Timestamp for this load batch
+        
+    Returns:
+        Number of rows written
     """
-    results = []
-    successful = Counter()
-    failed = Counter()
+    if not results:
+        return 0
+    
+    # Prepare data with load timestamp
+    rows = []
+    for r in results:
+        rows.append({
+            "workspace_name": r["workspace_name"],
+            "catalog_name": r["catalog_name"],
+            "schema_name": r["schema_name"],
+            "table_name": r["table_name"],
+            "sample_data": r["sample_data"],
+            "_load_timestamp": load_timestamp
+        })
+    
+    df_batch = spark.createDataFrame(rows, SAMPLE_SCHEMA)
+    
+    try:
+        # Check if target table exists
+        if spark.catalog.tableExists(target_table['full_name']):
+            # Build merge condition
+            merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in MERGE_KEYS])
+            
+            # Perform MERGE
+            delta_table = DeltaTable.forName(spark, target_table['full_name'])
+            delta_table.alias("target").merge(
+                df_batch.alias("source"),
+                merge_condition
+            ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
+        else:
+            # Target table doesn't exist, create it
+            logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
+            df_batch.write.format("delta").saveAsTable(target_table['full_name'])
+        
+        return len(rows)
+    except Exception as e:
+        logger.error(f"Failed to write batch: {clean_error_message(str(e))}")
+        raise
+
+
+def run_housekeeping(target_table: dict, retention_days: int) -> int:
+    """
+    Delete records older than retention period.
+    
+    Args:
+        target_table: Parsed target table info
+        retention_days: Number of days to retain data
+        
+    Returns:
+        Number of rows deleted
+    """
+    if retention_days <= 0:
+        logger.info("Housekeeping skipped (retention_days <= 0)")
+        return 0
+    
+    try:
+        if not spark.catalog.tableExists(target_table['full_name']):
+            logger.info("Target table doesn't exist, skipping housekeeping")
+            return 0
+        
+        cutoff_date = datetime.now() - timedelta(days=retention_days)
+        cutoff_str = cutoff_date.strftime("%Y-%m-%d %H:%M:%S")
+        
+        # Count rows to be deleted
+        count_before = spark.table(target_table['full_name']).count()
+        
+        # Delete old records
+        delta_table = DeltaTable.forName(spark, target_table['full_name'])
+        delta_table.delete(f"_load_timestamp < '{cutoff_str}'")
+        
+        count_after = spark.table(target_table['full_name']).count()
+        deleted = count_before - count_after
+        
+        if deleted > 0:
+            logger.info(f"Housekeeping: Deleted {deleted} records older than {retention_days} days")
+        
+        return deleted
+    except Exception as e:
+        logger.warning(f"Housekeeping failed: {clean_error_message(str(e))}")
+        return 0
+
+# COMMAND ----------
+
+def extract_and_write_incremental(
+    tables: list,
+    sample_count: int,
+    workspace_name: str,
+    max_workers: int,
+    batch_size: int,
+    target_table: dict
+) -> tuple:
+    """
+    Extract samples from tables in parallel and write incrementally every batch_size tables.
+    
+    Returns tuple of (total_written, successful_count, failed_count, batches_written)
+    """
+    collector = ThreadSafeCollector()
     total = len(tables)
-    processed = Counter()
+    total_written = 0
+    batches_written = 0
+    load_timestamp = datetime.now()
     
     def process_table(table_info):
         result = extract_sample_as_json(table_info, sample_count, workspace_name)
-        count = processed.increment()
+        count = collector.add_result(result)
         
         # Log progress every 100 tables
         if count % 100 == 0:
@@ -204,7 +339,7 @@ def extract_samples_parallel(tables: list, sample_count: int, workspace_name: st
         
         return result
     
-    logger.info(f"Starting parallel extraction with {max_workers} workers for {total} tables")
+    logger.info(f"Starting incremental extraction: {total} tables, batch size {batch_size}, {max_workers} workers")
     
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         # Submit all tasks
@@ -213,26 +348,42 @@ def extract_samples_parallel(tables: list, sample_count: int, workspace_name: st
             for table_info in tables
         }
         
-        # Collect results as they complete
+        # Process results as they complete
         for future in as_completed(future_to_table):
             try:
-                result = future.result()
-                if result["success"]:
-                    results.append({
-                        "workspace_name": result["workspace_name"],
-                        "catalog_name": result["catalog_name"],
-                        "schema_name": result["schema_name"],
-                        "table_name": result["table_name"],
-                        "sample_data": result["sample_data"]
-                    })
-                    successful.increment()
-                else:
-                    failed.increment()
+                future.result()  # Result already added to collector
             except Exception as e:
-                failed.increment()
                 logger.debug(f"Extraction error: {clean_error_message(str(e))}")
+            
+            # Check if we should write a batch
+            successful, failed, processed = collector.get_counts()
+            pending_results = len(collector.results)
+            
+            if pending_results >= batch_size:
+                # Get and clear results atomically
+                batch_results = collector.get_and_clear_results()
+                if batch_results:
+                    try:
+                        written = write_batch_to_target(batch_results, target_table, load_timestamp)
+                        total_written += written
+                        batches_written += 1
+                        logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
+                    except Exception as e:
+                        logger.error(f"Batch write failed: {clean_error_message(str(e))}")
     
-    return results, successful.value, failed.value
+    # Write any remaining results
+    remaining_results = collector.get_and_clear_results()
+    if remaining_results:
+        try:
+            written = write_batch_to_target(remaining_results, target_table, load_timestamp)
+            total_written += written
+            batches_written += 1
+            logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
+        except Exception as e:
+            logger.error(f"Final batch write failed: {clean_error_message(str(e))}")
+    
+    successful, failed, processed = collector.get_counts()
+    return total_written, successful, failed, batches_written
 
 # COMMAND ----------
 
@@ -241,11 +392,30 @@ sample_count = int(dbutils.widgets.get("sample_count").strip())
 target_table = parse_target_table(dbutils.widgets.get("target_table"))
 workspace_name = dbutils.widgets.get("workspace_name").strip()
 max_workers = int(dbutils.widgets.get("max_workers").strip())
+batch_size = int(dbutils.widgets.get("batch_size").strip())
+retention_days = int(dbutils.widgets.get("retention_days").strip())
 
 logger.info(f"Workspace: {workspace_name}")
 logger.info(f"Sample count per table: {sample_count}")
 logger.info(f"Target table: {target_table['full_name']}")
 logger.info(f"Max parallel workers: {max_workers}")
+logger.info(f"Batch size: {batch_size}")
+logger.info(f"Retention days: {retention_days}")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Housekeeping - Cleanup Old Data
+
+# COMMAND ----------
+
+# Set catalog and schema for target operations
+spark.sql(f"USE CATALOG {target_table['catalog']}")
+spark.sql(f"USE SCHEMA {target_table['schema']}")
+
+# Run housekeeping to delete old data
+housekeeping_deleted = run_housekeeping(target_table, retention_days)
+logger.info(f"Housekeeping completed: {housekeeping_deleted} old records deleted")
 
 # COMMAND ----------
 
@@ -272,27 +442,29 @@ logger.info(f"Discovered {len(tables)} tables to sample")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Extract Samples (Parallel Processing)
+# MAGIC ## Extract Samples with Incremental Writes
 
 # COMMAND ----------
 
-# Extract samples from tables in parallel
+# Extract samples and write incrementally
 start_time = datetime.now()
 
-results, successful, failed = extract_samples_parallel(
+total_written, successful, failed, batches_written = extract_and_write_incremental(
     tables=tables,
     sample_count=sample_count,
     workspace_name=workspace_name,
-    max_workers=max_workers
+    max_workers=max_workers,
+    batch_size=batch_size,
+    target_table=target_table
 )
 
 extraction_duration = (datetime.now() - start_time).total_seconds()
-logger.info(f"Extraction complete in {extraction_duration:.1f}s: {successful} successful, {failed} failed out of {len(tables)} tables")
+logger.info(f"Extraction complete in {extraction_duration:.1f}s: {successful} successful, {failed} failed, {batches_written} batches written")
 
 # COMMAND ----------
 
-# Check if any samples were extracted
-if not results:
+# Check if any samples were written
+if total_written == 0:
     error_msg = "No samples could be extracted from any table"
     logger.error(error_msg)
     dbutils.notebook.exit(json.dumps({
@@ -304,22 +476,6 @@ if not results:
         "tables_failed": failed
     }))
 
-# Create DataFrame from results
-schema = StructType([
-    StructField("workspace_name", StringType(), False),
-    StructField("catalog_name", StringType(), False),
-    StructField("schema_name", StringType(), False),
-    StructField("table_name", StringType(), False),
-    StructField("sample_data", StringType(), True)
-])
-
-df_samples = spark.createDataFrame(results, schema)
-
-# Add extract timestamp
-df_samples = df_samples.withColumn("_extract_timestamp", current_timestamp())
-
-logger.info(f"Created DataFrame with {df_samples.count()} sample records")
-
 # COMMAND ----------
 
 # MAGIC %md
@@ -327,51 +483,14 @@ logger.info(f"Created DataFrame with {df_samples.count()} sample records")
 
 # COMMAND ----------
 
-# Show sample data (limited columns for readability)
-display(df_samples.select("workspace_name", "catalog_name", "schema_name", "table_name", "_extract_timestamp").limit(20))
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Write to Target
-
-# COMMAND ----------
-
-# Set catalog and schema
-spark.sql(f"USE CATALOG {target_table['catalog']}")
-spark.sql(f"USE SCHEMA {target_table['schema']}")
-
-logger.info(f"Merging {len(results)} rows to {target_table['full_name']} using keys: {MERGE_KEYS}")
-
-try:
-    # Check if target table exists
-    if spark.catalog.tableExists(target_table['full_name']):
-        # Build merge condition
-        merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in MERGE_KEYS])
-        
-        # Perform MERGE
-        delta_table = DeltaTable.forName(spark, target_table['full_name'])
-        delta_table.alias("target").merge(
-            df_samples.alias("source"),
-            merge_condition
-        ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
-    else:
-        # Target table doesn't exist, create it
-        logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
-        df_samples.write.format("delta").saveAsTable(target_table['full_name'])
-except Exception as e:
-    error_msg = f"Merge failed: {clean_error_message(str(e))}"
-    logger.error(error_msg)
-    dbutils.notebook.exit(json.dumps({
-        "status": "FAILED",
-        "workspace": workspace_name,
-        "target": target_table["full_name"],
-        "error": error_msg
-    }))
-
-# Verify
-target_count = spark.table(target_table['full_name']).count()
-logger.info(f"Write complete. Target table has {target_count} rows")
+# Show recent sample data
+display(
+    spark.table(target_table['full_name'])
+    .filter(col("workspace_name") == workspace_name)
+    .select("workspace_name", "catalog_name", "schema_name", "table_name", "_load_timestamp")
+    .orderBy(col("_load_timestamp").desc())
+    .limit(20)
+)
 
 # COMMAND ----------
 
@@ -379,6 +498,9 @@ logger.info(f"Write complete. Target table has {target_count} rows")
 # MAGIC ## Summary
 
 # COMMAND ----------
+
+# Get final count
+target_count = spark.table(target_table['full_name']).count()
 
 # Final summary
 summary = {
@@ -388,11 +510,16 @@ summary = {
     "target_table": target_table["full_name"],
     "sample_count_per_table": sample_count,
     "max_workers": max_workers,
+    "batch_size": batch_size,
+    "retention_days": retention_days,
     "tables_discovered": len(tables),
     "tables_sampled": successful,
     "tables_failed": failed,
+    "rows_written": total_written,
+    "batches_written": batches_written,
+    "housekeeping_deleted": housekeeping_deleted,
     "extraction_duration_seconds": round(extraction_duration, 1),
-    "rows_in_target": target_count
+    "total_rows_in_target": target_count
 }
 
 print(json.dumps(summary, indent=2))
