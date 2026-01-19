@@ -5,7 +5,7 @@
 resources:
   jobs:
     jio_infosec_dbx_pii_config_table_extracts:
-      name: "jio_infosec_dbx_pii_config_table_extracts_${var.env}"
+      name: "jio_infosec_dbx_pii_config_table_extracts"
       description: "Extracts PII config tables from different Unity Catalogs"
       
       # Run as specified user or service principal
