@@ -472,7 +472,7 @@ def destroy_bundle(
     Returns:
         Tuple of (success, stdout, stderr)
     """
-    cmd = ["databricks", "bundle", "destroy", "-t", target, "--auto-approve"]
+    cmd = ["databricks", "bundle", "destroy", "-t", target, "--auto-approve", "--force-lock"]
     
     # Add variables
     for key, value in variables.items():
@@ -740,7 +740,7 @@ def deploy_to_workspace(
     if not success:
         error_msg = stderr or stdout or ""
         if is_state_conflict_error(error_msg, stdout, stderr):
-            print(f"  ⚠ State conflict detected! Destroying and retrying...")
+            print(f" {error_msg[:300]}! Destroying and retrying...")
             
             # Destroy the bundle
             print(f"  [RETRY 1/2] Destroying existing bundle state...")
@@ -1255,9 +1255,11 @@ Note: State conflicts are automatically handled (destroy & retry).
     if args.output:
         report_path = Path(args.output)
     else:
-        # Auto-save report to scripts directory (same as this script)
+        # Auto-save report to reports directory (outside of DAB bundle)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        report_path = script_dir / f"deployment_report_{timestamp}.json"
+        reports_dir = bundle_path / "reports"
+        reports_dir.mkdir(exist_ok=True)
+        report_path = reports_dir / f"deployment_report_{timestamp}.json"
     
     # Save the report
     save_report(report, report_path)
