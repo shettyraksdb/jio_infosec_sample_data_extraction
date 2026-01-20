@@ -535,14 +535,25 @@ def is_state_conflict_error(error_msg: str, stdout: str = "", stderr: str = "") 
 # =============================================================================
 
 def list_jobs(profile: str, host: str) -> list:
-    """List all jobs in the workspace."""
+    """List jobs in the workspace.
+    
+    Args:
+        profile: Databricks CLI profile name
+        host: Databricks workspace host URL
+    
+    Returns:
+        List of job objects (up to 100)
+    """
     env = os.environ.copy()
     env["DATABRICKS_CONFIG_PROFILE"] = profile
     env["DATABRICKS_HOST"] = host
     
+    # List jobs with increased limit (--name requires exact match, so we filter client-side)
+    cmd = ["databricks", "jobs", "list", "--limit", "100", "--output", "json"]
+    
     try:
         result = subprocess.run(
-            ["databricks", "jobs", "list", "--output", "json"],
+            cmd,
             capture_output=True,
             text=True,
             env=env,
@@ -592,19 +603,19 @@ def delete_job(job_id: int, profile: str, host: str) -> bool:
         return False
 
 
-def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infosec") -> Tuple[int, int]:
+def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infosec_dbx_") -> Tuple[int, int]:
     """
     Find and delete duplicate jobs, keeping the most recently created one.
     
     Args:
         profile: Databricks CLI profile name
         host: Databricks workspace host URL
-        job_prefix: Filter jobs by name prefix
+        job_prefix: Filter jobs by name prefix (used for server-side filtering)
         
     Returns:
         Tuple of (deleted_count, failed_count)
     """
-    # List all jobs
+    # List all jobs (limit 100), filter by prefix client-side
     jobs = list_jobs(profile, host)
     
     if not jobs:
@@ -616,11 +627,16 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
     # Group jobs by name
     name_to_jobs = defaultdict(list)
     for job in jobs:
-        job_name = job.get("settings", {}).get("name", "")
+        # Job name can be in settings.name or directly in name field
+        job_name = job.get("settings", {}).get("name", "") or job.get("name", "")
         job_id = job.get("job_id")
         created_time = job.get("created_time", 0)
         
-        # Filter by prefix
+        # Debug: show job structure for first job
+        if len(name_to_jobs) == 0 and job_name:
+            print(f"    [CLEANUP DEBUG] Sample job structure - name: '{job_name}', job_id: {job_id}")
+        
+        # Filter by prefix (client-side validation since API --name does substring match)
         if job_prefix and not job_name.startswith(job_prefix):
             continue
         
@@ -630,6 +646,16 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
                 "created_time": created_time,
                 "name": job_name
             })
+    
+    # Count duplicates
+    duplicate_groups = {name: jobs for name, jobs in name_to_jobs.items() if len(jobs) > 1}
+    total_duplicates = sum(len(jobs) - 1 for jobs in duplicate_groups.values())
+    
+    print(f"    [CLEANUP DEBUG] Found {len(name_to_jobs)} unique job names, {len(duplicate_groups)} with duplicates ({total_duplicates} to delete)")
+    
+    if duplicate_groups:
+        for name, jobs in duplicate_groups.items():
+            print(f"    [CLEANUP DEBUG] '{name}' has {len(jobs)} copies")
     
     # Find and delete duplicates
     deleted = 0
@@ -642,13 +668,15 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
         # Sort by created_time descending (newest first)
         job_list.sort(key=lambda x: x["created_time"], reverse=True)
         
+        print(f"    Keeping newest: {job_list[0]['job_id']} ({job_name}), deleting {len(job_list)-1} older copies")
+        
         # Delete all except the newest (first one)
         for job in job_list[1:]:
             if delete_job(job["job_id"], profile, host):
-                print(f"    Deleted duplicate job: {job['job_id']} ({job_name})")
+                print(f"    ✓ Deleted duplicate job: {job['job_id']} ({job_name})")
                 deleted += 1
             else:
-                print(f"    Failed to delete: {job['job_id']} ({job_name})")
+                print(f"    ✗ Failed to delete: {job['job_id']} ({job_name})")
                 failed += 1
     
     return deleted, failed
@@ -772,7 +800,7 @@ def deploy_to_workspace(
         
         # Cleanup duplicate jobs after successful deployment
         print(f"  [CLEANUP] Checking for duplicate jobs...")
-        deleted, failed = cleanup_duplicate_jobs(profile, host, job_prefix="jio_infosec")
+        deleted, failed = cleanup_duplicate_jobs(profile, host, job_prefix="jio_infosec_dbx_")
         if deleted > 0:
             print(f"  ✓ Cleanup complete: {deleted} duplicate(s) removed")
         elif failed > 0:
