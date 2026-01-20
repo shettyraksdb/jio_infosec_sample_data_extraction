@@ -10,7 +10,7 @@ resources:
       
       # Run as specified user or service principal
       run_as:
-        user_name: "${var.run_as_identity}"
+        service_principal_name: "${var.run_as_identity}"
 
       # Schedule configuration (default: daily at 4 AM IST - offset from PII extraction)
       schedule:

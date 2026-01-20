@@ -67,7 +67,7 @@ variables:
 
 # Workspace
 workspace:
-  root_path: "/Workspace/Jio_Infosec_Security_Monitoring_Solutions/jio_infosec_dbx_pii_config_table_extracts"
+  root_path: "/Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE/jio_infosec_dbx_pii_config_table_extracts"
 
 # Include job configurations
 include:
@@ -80,6 +80,6 @@ targets:
     mode: production
     default: true
     workspace:
-      root_path: /Workspace/Jio_Infosec_Security_Monitoring_Solutions/jio_infosec_dbx_pii_config_table_extracts
+      root_path: /Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE/jio_infosec_dbx_pii_config_table_extracts
     variables:
       env: prod

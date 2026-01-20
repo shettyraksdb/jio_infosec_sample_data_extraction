@@ -3,8 +3,9 @@
 Configure Databricks Service Principal ACL permissions.
 
 This script automates:
-1. Granting "Allow unrestricted cluster creation" permission
-2. Creating workspace folder if not exists and granting CAN_MANAGE permission to the service principal
+1. Granting "Workspace access" entitlement to the service principal
+2. Granting "Allow unrestricted cluster creation" permission
+3. Creating workspace folder if not exists and granting CAN_MANAGE permission to the service principal
 
 Usage:
     # Interactive mode (prompts for all values)
@@ -33,7 +34,7 @@ Usage:
         --service-principal-id <SP_APPLICATION_ID>
 
     # Skip specific steps
-    python configure_service_principal_acl.py --skip-cluster-creation --skip-folder-permission
+    python configure_service_principal_acl.py --skip-workspace-access --skip-cluster-creation --skip-folder-permission
 """
 
 import argparse
@@ -63,6 +64,7 @@ class ProfileResult:
     """Result of configuration for a single profile."""
     profile: str
     status: ConfigStatus
+    workspace_access: Optional[bool] = None
     cluster_creation: Optional[bool] = None
     folder_permission: Optional[bool] = None
     error_message: Optional[str] = None
@@ -72,6 +74,7 @@ class ProfileResult:
         return {
             "profile": self.profile,
             "status": self.status.value,
+            "workspace_access": self.workspace_access,
             "cluster_creation": self.cluster_creation,
             "folder_permission": self.folder_permission,
             "error_message": self.error_message,
@@ -171,7 +174,7 @@ def get_available_profiles() -> List[str]:
 
 
 # =============================================================================
-# STEP 1: GRANT UNRESTRICTED CLUSTER CREATION
+# STEP 1: GRANT WORKSPACE ACCESS
 # =============================================================================
 
 def get_service_principal_workspace_id(
@@ -198,6 +201,65 @@ def get_service_principal_workspace_id(
     return None
 
 
+def grant_workspace_access(
+    service_principal_id: str,
+    profile: Optional[str] = None,
+    verbose: bool = True
+) -> bool:
+    """Grant 'Workspace access' entitlement to a service principal."""
+    if verbose:
+        print_header("Step 1: Grant Workspace Access", profile)
+        print_info(f"Service Principal Application ID: {service_principal_id}", profile)
+    
+    # Get the workspace-level service principal ID
+    if verbose:
+        print_info("Looking up service principal in workspace...", profile)
+    
+    workspace_sp_id = get_service_principal_workspace_id(service_principal_id, profile, verbose=False)
+    
+    if not workspace_sp_id:
+        if verbose:
+            print_warning(f"Service principal not found in workspace.", profile)
+            print_info("The SP may need to be added to the workspace first via Azure AD or Account Console.", profile)
+        return False
+    
+    if verbose:
+        print_info(f"Found workspace SP ID: {workspace_sp_id}", profile)
+    
+    # Grant workspace-access entitlement via SCIM PATCH
+    entitlement_payload = {
+        "Operations": [
+            {
+                "op": "add",
+                "path": "entitlements",
+                "value": [{"value": "workspace-access"}]
+            }
+        ],
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
+    }
+    
+    args = ["service-principals", "patch", workspace_sp_id, "--json", json.dumps(entitlement_payload)]
+    returncode, stdout, stderr = run_databricks_cli(args, profile, verbose=verbose)
+    
+    if returncode == 0:
+        if verbose:
+            print_success("Workspace access entitlement added", profile)
+        return True
+    elif "already" in stderr.lower() or "exists" in stderr.lower():
+        if verbose:
+            print_warning("Workspace access entitlement may already exist", profile)
+        return True
+    else:
+        if verbose:
+            print_error(f"Failed to grant workspace access", profile)
+            print_error(f"  stderr: {stderr}", profile)
+        return False
+
+
+# =============================================================================
+# STEP 2: GRANT UNRESTRICTED CLUSTER CREATION
+# =============================================================================
+
 def grant_unrestricted_cluster_creation(
     service_principal_id: str,
     profile: Optional[str] = None,
@@ -205,7 +267,7 @@ def grant_unrestricted_cluster_creation(
 ) -> bool:
     """Grant 'Allow unrestricted cluster creation' permission to a service principal."""
     if verbose:
-        print_header("Step 1: Grant Unrestricted Cluster Creation", profile)
+        print_header("Step 2: Grant Unrestricted Cluster Creation", profile)
         print_info(f"Service Principal Application ID: {service_principal_id}", profile)
     
     # Get the workspace-level service principal ID
@@ -254,7 +316,7 @@ def grant_unrestricted_cluster_creation(
 
 
 # =============================================================================
-# STEP 2: GRANT WORKSPACE FOLDER PERMISSION
+# STEP 3: GRANT WORKSPACE FOLDER PERMISSION
 # =============================================================================
 
 def create_workspace_folder(
@@ -320,7 +382,7 @@ def grant_workspace_folder_permission(
 ) -> bool:
     """Grant permission on a workspace folder to a service principal."""
     if verbose:
-        print_header("Step 2: Grant Workspace Folder Permission", profile)
+        print_header("Step 3: Grant Workspace Folder Permission", profile)
         print_info(f"Folder Path: {folder_path}", profile)
         print_info(f"Service Principal: {service_principal_id}", profile)
         print_info(f"Permission Level: {permission_level}", profile)
@@ -378,6 +440,7 @@ def grant_workspace_folder_permission(
 def configure_single_profile(
     profile: str,
     sp_id: str,
+    skip_workspace_access: bool = False,
     skip_cluster_creation: bool = False,
     skip_folder_permission: bool = False,
     workspace_folder: str = "/Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE",
@@ -393,7 +456,37 @@ def configure_single_profile(
         print_header(f"Configuring Profile: {profile}", profile)
     
     try:
-        # Step 1: Grant Unrestricted Cluster Creation
+        # Step 1: Grant Workspace Access
+        if not skip_workspace_access:
+            if sp_id:
+                if not dry_run:
+                    if verbose:
+                        print_info("Granting workspace access...", profile)
+                    
+                    success = grant_workspace_access(
+                        service_principal_id=sp_id,
+                        profile=profile,
+                        verbose=False
+                    )
+                    
+                    if success:
+                        result.workspace_access = True
+                        if verbose:
+                            print_success("Workspace access granted", profile)
+                    else:
+                        result.workspace_access = False
+                        result.status = ConfigStatus.PARTIAL
+                        if verbose:
+                            print_error("Failed to grant workspace access", profile)
+                else:
+                    if verbose:
+                        print_info(f"[DRY RUN] Would grant workspace access to SP {sp_id}", profile)
+                    result.workspace_access = True
+            else:
+                if verbose:
+                    print_warning("Skipping workspace access: missing sp_id", profile)
+        
+        # Step 2: Grant Unrestricted Cluster Creation
         if not skip_cluster_creation:
             if sp_id:
                 if not dry_run:
@@ -423,7 +516,7 @@ def configure_single_profile(
                 if verbose:
                     print_warning("Skipping cluster creation: missing sp_id", profile)
         
-        # Step 2: Grant Workspace Folder Permission
+        # Step 3: Grant Workspace Folder Permission
         if not skip_folder_permission:
             if workspace_folder and sp_id:
                 if not dry_run:
@@ -456,8 +549,8 @@ def configure_single_profile(
                     print_warning("Skipping folder permission: missing workspace_folder or sp_id", profile)
         
         # Determine final status
-        if result.cluster_creation is False or result.folder_permission is False:
-            if result.cluster_creation or result.folder_permission:
+        if result.workspace_access is False or result.cluster_creation is False or result.folder_permission is False:
+            if result.workspace_access or result.cluster_creation or result.folder_permission:
                 result.status = ConfigStatus.PARTIAL
             else:
                 result.status = ConfigStatus.FAILED
@@ -484,6 +577,7 @@ def configure_single_profile(
 def configure_all_profiles(
     profiles: List[str],
     sp_id: str,
+    skip_workspace_access: bool = False,
     skip_cluster_creation: bool = False,
     skip_folder_permission: bool = False,
     workspace_folder: str = "/Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE",
@@ -509,6 +603,7 @@ def configure_all_profiles(
                     configure_single_profile,
                     profile=profile,
                     sp_id=sp_id,
+                    skip_workspace_access=skip_workspace_access,
                     skip_cluster_creation=skip_cluster_creation,
                     skip_folder_permission=skip_folder_permission,
                     workspace_folder=workspace_folder,
@@ -534,6 +629,7 @@ def configure_all_profiles(
             result = configure_single_profile(
                 profile=profile,
                 sp_id=sp_id,
+                skip_workspace_access=skip_workspace_access,
                 skip_cluster_creation=skip_cluster_creation,
                 skip_folder_permission=skip_folder_permission,
                 workspace_folder=workspace_folder,
@@ -563,12 +659,13 @@ def print_summary(results: List[ProfileResult]):
     print(f"  Skipped:        {skipped_count}")
     print(f"  Total Duration: {total_duration:.2f}s")
     
-    print("\n  " + "-" * 80)
-    print(f"  {'Profile':<35} {'Status':<10} {'Cluster':<10} {'Folder':<10} {'Duration':<10}")
-    print("  " + "-" * 80)
+    print("\n  " + "-" * 95)
+    print(f"  {'Profile':<35} {'Status':<10} {'Access':<10} {'Cluster':<10} {'Folder':<10} {'Duration':<10}")
+    print("  " + "-" * 95)
     
     for result in sorted(results, key=lambda r: r.profile):
         duration = f"{result.duration_seconds:.1f}s"
+        access = "OK" if result.workspace_access else ("SKIP" if result.workspace_access is None else "FAIL")
         cluster = "OK" if result.cluster_creation else ("SKIP" if result.cluster_creation is None else "FAIL")
         folder = "OK" if result.folder_permission else ("SKIP" if result.folder_permission is None else "FAIL")
         
@@ -579,9 +676,9 @@ def print_summary(results: List[ProfileResult]):
             ConfigStatus.SKIPPED: "[SKIP]"
         }.get(result.status, "[?]")
         
-        print(f"  {result.profile:<35} {status_indicator:<10} {cluster:<10} {folder:<10} {duration:<10}")
+        print(f"  {result.profile:<35} {status_indicator:<10} {access:<10} {cluster:<10} {folder:<10} {duration:<10}")
     
-    print("  " + "-" * 80)
+    print("  " + "-" * 95)
     
     failed_results = [r for r in results if r.status == ConfigStatus.FAILED]
     if failed_results:
@@ -645,6 +742,11 @@ def main():
     )
     
     # Skip options
+    parser.add_argument(
+        "--skip-workspace-access",
+        action="store_true",
+        help="Skip granting workspace access entitlement"
+    )
     parser.add_argument(
         "--skip-cluster-creation",
         action="store_true",
@@ -729,6 +831,7 @@ def main():
         results = configure_all_profiles(
             profiles=profiles_to_configure,
             sp_id=args.sp_id,
+            skip_workspace_access=args.skip_workspace_access,
             skip_cluster_creation=args.skip_cluster_creation,
             skip_folder_permission=args.skip_folder_permission,
             workspace_folder=args.workspace_folder,
@@ -761,12 +864,29 @@ def main():
     print_info(f"Using profile: {profile}")
     
     sp_id = args.sp_id
-    if not sp_id and not (args.skip_cluster_creation and args.skip_folder_permission):
+    if not sp_id and not (args.skip_workspace_access and args.skip_cluster_creation and args.skip_folder_permission):
         sp_id = interactive_prompt("\nEnter service principal application ID")
     
     all_success = True
     
-    # Step 1: Grant Unrestricted Cluster Creation
+    # Step 1: Grant Workspace Access
+    if not args.skip_workspace_access:
+        if sp_id:
+            if not args.dry_run:
+                success = grant_workspace_access(
+                    service_principal_id=sp_id,
+                    profile=profile
+                )
+                all_success = all_success and success
+            else:
+                print_header("Step 1: Grant Workspace Access (DRY RUN)")
+                print_info(f"Would grant workspace access to SP {sp_id}")
+        else:
+            print_warning("Skipping workspace access: missing sp_id")
+    else:
+        print_info("Skipping workspace access (--skip-workspace-access)")
+    
+    # Step 2: Grant Unrestricted Cluster Creation
     if not args.skip_cluster_creation:
         if sp_id:
             if not args.dry_run:
@@ -776,14 +896,14 @@ def main():
                 )
                 all_success = all_success and success
             else:
-                print_header("Step 1: Grant Unrestricted Cluster Creation (DRY RUN)")
+                print_header("Step 2: Grant Unrestricted Cluster Creation (DRY RUN)")
                 print_info(f"Would grant unrestricted cluster creation to SP {sp_id}")
         else:
             print_warning("Skipping cluster creation: missing sp_id")
     else:
         print_info("Skipping cluster creation (--skip-cluster-creation)")
     
-    # Step 2: Grant Workspace Folder Permission
+    # Step 3: Grant Workspace Folder Permission
     if not args.skip_folder_permission:
         if sp_id:
             if not args.dry_run:
@@ -795,7 +915,7 @@ def main():
                 )
                 all_success = all_success and success
             else:
-                print_header("Step 2: Grant Workspace Folder Permission (DRY RUN)")
+                print_header("Step 3: Grant Workspace Folder Permission (DRY RUN)")
                 print_info(f"Would grant {args.folder_permission} on {args.workspace_folder} to SP {sp_id}")
         else:
             print_warning("Skipping folder permission: missing sp_id")
