@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
 from pyspark.sql.types import StructType, StructField, StringType, TimestampType
-from pyspark.sql.functions import lit, current_timestamp, col
+from pyspark.sql.functions import col
 from delta.tables import DeltaTable
 
 # Suppress internal logs (py4j, spark internals)

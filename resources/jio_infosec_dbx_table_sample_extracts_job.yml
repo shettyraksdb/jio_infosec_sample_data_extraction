@@ -5,7 +5,7 @@
 resources:
   jobs:
     jio_infosec_dbx_table_sample_extracts:
-      name: "jio_infosec_dbx_table_sample_extracts_${var.env}"
+      name: "jio_infosec_dbx_table_sample_extracts"
       description: "Extracts sample records from all tables across Unity Catalogs and stores as JSON"
       
       # Run as specified user or service principal
