@@ -44,7 +44,7 @@ class DeploymentStatus(str, Enum):
 
 def build_protected_wheel(bundle_path: str) -> bool:
     """
-    Build the PyArmor-protected wheel package.
+    Build the Cython-compiled wheel package.
     
     Args:
         bundle_path: Path to the DAB bundle directory
@@ -88,9 +88,9 @@ def build_protected_wheel(bundle_path: str) -> bool:
                 timeout=60
             )
             venv_python = venv_path / "bin" / "python"
-            print("  Installing build dependencies (pyarmor, build, wheel)...")
+            print("  Installing build dependencies (cython, build, wheel)...")
             subprocess.run(
-                [str(venv_python), "-m", "pip", "install", "pyarmor", "build", "wheel", "--quiet"],
+                [str(venv_python), "-m", "pip", "install", "cython", "build", "wheel", "--quiet"],
                 cwd=bundle_path,
                 check=True,
                 capture_output=True,
@@ -100,7 +100,7 @@ def build_protected_wheel(bundle_path: str) -> bool:
             print("  ✓ Virtual environment created and dependencies installed")
         except Exception as e:
             print(f"  ✗ Failed to set up virtual environment: {e}")
-            print("  Try manually: python3.12 -m venv .venv312 && source .venv312/bin/activate && pip install pyarmor build wheel")
+            print("  Try manually: python3.12 -m venv .venv312 && source .venv312/bin/activate && pip install cython build wheel")
             return False
     
     try:
