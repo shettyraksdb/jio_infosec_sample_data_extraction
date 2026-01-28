@@ -19,6 +19,7 @@ import argparse
 import subprocess
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 
@@ -93,8 +94,11 @@ def build_wheel():
         print(f"\nWheel built successfully!")
         for whl in wheels:
             print(f"  {whl}")
-            # Show wheel contents
-            subprocess.run(["unzip", "-l", str(whl)])
+            # Show wheel contents (cross-platform)
+            print(f"\nWheel contents:")
+            with zipfile.ZipFile(whl, 'r') as zf:
+                for info in zf.infolist():
+                    print(f"  {info.file_size:>8}  {info.filename}")
         return True
     else:
         print("ERROR: No wheel file found in dist/")
