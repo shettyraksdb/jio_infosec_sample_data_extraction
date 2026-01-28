@@ -19,12 +19,7 @@ dist/
 *.egg-info/
 src/*.egg-info/
 
-# PyArmor
-.pyarmor/
-.pyarmor_capsule/
-pytransform/
-
-# Wheel files (built locally, should be deployed separately)
+# Wheel files (built locally, upload to UC Volume separately)
 *.whl
 
 # IDE
@@ -42,8 +37,15 @@ Thumbs.db
 *.backup
 *.bak
 
-# Environment
+# Environment / Virtual environments
 .env
 .venv/
+.venv*/
 venv/
 env/
+
+# Docker
+Dockerfile.build
+
+# Logs
+*.log
