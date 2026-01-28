@@ -64,6 +64,9 @@ variables:
   sample_retention_days:
     description: "Days to retain sample data (older data will be deleted)"
     default: "90"
+  wheel_path:
+    description: "Path to the jio_infosec_lib wheel file"
+    default: "../dist/jio_infosec_lib-1.0.0-py3-none-any.whl"
 
 # Workspace
 workspace:

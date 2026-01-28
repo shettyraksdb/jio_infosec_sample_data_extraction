@@ -1,0 +1,374 @@
+"""
+Table Sample Data Extraction Module
+
+Extracts N sample records from all accessible tables across Unity Catalogs
+and consolidates into a single target table with JSON-formatted sample data.
+"""
+
+import json
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from delta.tables import DeltaTable
+
+from jio_infosec_lib.utils import (
+    ThreadSafeCollector,
+    clean_error_message,
+    setup_logging,
+    run_housekeeping,
+    TABLE_SAMPLE_SCHEMA,
+    TABLE_MERGE_KEYS,
+    EXCLUDED_SCHEMAS,
+    EXCLUDED_CATALOG_PREFIXES,
+)
+
+
+def should_exclude_table(catalog: str, schema: str, table: str) -> bool:
+    """
+    Check if a table should be excluded from sampling.
+    
+    Args:
+        catalog: Catalog name
+        schema: Schema name
+        table: Table name
+        
+    Returns:
+        True if table should be excluded
+    """
+    catalog_lower = catalog.lower()
+    schema_lower = schema.lower()
+    
+    if catalog_lower.startswith(EXCLUDED_CATALOG_PREFIXES):
+        return True
+    if schema_lower in EXCLUDED_SCHEMAS:
+        return True
+    if table.startswith('_'):
+        return True
+    
+    return False
+
+
+def discover_tables(spark, logger) -> list:
+    """
+    Discover all accessible tables in Unity Catalog.
+    
+    Args:
+        spark: SparkSession
+        logger: Logger instance
+        
+    Returns:
+        List of table info dicts
+    """
+    query = """
+        SELECT 
+            table_catalog,
+            table_schema,
+            table_name,
+            table_type
+        FROM system.information_schema.tables
+        WHERE table_type IN ('MANAGED', 'EXTERNAL')
+        ORDER BY table_catalog, table_schema, table_name
+    """
+    
+    try:
+        tables_df = spark.sql(query)
+        tables = []
+        
+        for row in tables_df.collect():
+            catalog = row['table_catalog']
+            schema = row['table_schema']
+            table = row['table_name']
+            
+            if not should_exclude_table(catalog, schema, table):
+                tables.append({
+                    "catalog": catalog,
+                    "schema": schema,
+                    "table": table,
+                    "full_path": f"`{catalog}`.`{schema}`.`{table}`"
+                })
+        
+        return tables
+    except Exception as e:
+        logger.error(f"Failed to discover tables: {clean_error_message(str(e))}")
+        return []
+
+
+def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str) -> dict:
+    """
+    Extract N sample records from a table and convert to JSON.
+    
+    Args:
+        spark: SparkSession
+        table_info: Table info dict
+        sample_count: Number of rows to sample
+        workspace_name: Workspace identifier
+        
+    Returns:
+        Result dict with sample_data or error
+    """
+    full_path = table_info["full_path"]
+    
+    try:
+        df = spark.sql(f"SELECT * FROM {full_path} TABLESAMPLE ({sample_count} ROWS)")
+        json_rows = df.toJSON().collect()
+        sample_json = json.dumps(json_rows)
+        
+        return {
+            "success": True,
+            "workspace_name": workspace_name,
+            "catalog_name": table_info["catalog"],
+            "schema_name": table_info["schema"],
+            "table_name": table_info["table"],
+            "sample_data": sample_json,
+            "row_count": len(json_rows)
+        }
+        
+    except Exception as e:
+        return {
+            "success": False,
+            "workspace_name": workspace_name,
+            "catalog_name": table_info["catalog"],
+            "schema_name": table_info["schema"],
+            "table_name": table_info["table"],
+            "error": clean_error_message(str(e)),
+            "sample_data": None,
+            "row_count": 0
+        }
+
+
+def write_batch_to_target(spark, results: list, target_table: dict, load_timestamp: datetime, logger) -> int:
+    """
+    Write a batch of results to the target table using MERGE.
+    
+    Args:
+        spark: SparkSession
+        results: List of sample results
+        target_table: Parsed target table info
+        load_timestamp: Timestamp for this batch
+        logger: Logger instance
+        
+    Returns:
+        Number of rows written
+    """
+    if not results:
+        return 0
+    
+    rows = []
+    for r in results:
+        rows.append({
+            "workspace_name": r["workspace_name"],
+            "catalog_name": r["catalog_name"],
+            "schema_name": r["schema_name"],
+            "table_name": r["table_name"],
+            "sample_data": r.get("sample_data"),
+            "error_msg": r.get("error"),
+            "_load_timestamp": load_timestamp
+        })
+    
+    df_batch = spark.createDataFrame(rows, TABLE_SAMPLE_SCHEMA)
+    
+    try:
+        if spark.catalog.tableExists(target_table['full_name']):
+            merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in TABLE_MERGE_KEYS])
+            
+            delta_table = DeltaTable.forName(spark, target_table['full_name'])
+            delta_table.alias("target").merge(
+                df_batch.alias("source"),
+                merge_condition
+            ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
+        else:
+            logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
+            df_batch.write.format("delta").saveAsTable(target_table['full_name'])
+        
+        return len(rows)
+    except Exception as e:
+        logger.error(f"Failed to write batch: {clean_error_message(str(e))}")
+        raise
+
+
+def extract_and_write_incremental(
+    spark,
+    tables: list,
+    sample_count: int,
+    workspace_name: str,
+    max_workers: int,
+    batch_size: int,
+    target_table: dict,
+    logger
+) -> tuple:
+    """
+    Extract samples from tables in parallel and write incrementally.
+    
+    Args:
+        spark: SparkSession
+        tables: List of table info dicts
+        sample_count: Samples per table
+        workspace_name: Workspace identifier
+        max_workers: Parallel workers
+        batch_size: Rows per batch write
+        target_table: Target table info
+        logger: Logger instance
+        
+    Returns:
+        Tuple of (total_written, successful, failed, batches_written)
+    """
+    collector = ThreadSafeCollector()
+    total = len(tables)
+    total_written = 0
+    batches_written = 0
+    load_timestamp = datetime.now()
+    
+    def process_table(table_info):
+        result = extract_sample_as_json(spark, table_info, sample_count, workspace_name)
+        count = collector.add_result(result)
+        
+        if count % 100 == 0:
+            logger.info(f"Progress: {count}/{total} tables processed")
+        
+        return result
+    
+    logger.info(f"Starting incremental extraction: {total} tables, batch size {batch_size}, {max_workers} workers")
+    
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_table = {
+            executor.submit(process_table, table_info): table_info 
+            for table_info in tables
+        }
+        
+        for future in as_completed(future_to_table):
+            try:
+                future.result()
+            except Exception as e:
+                logger.debug(f"Extraction error: {clean_error_message(str(e))}")
+            
+            successful, failed, processed = collector.get_counts()
+            pending_results = len(collector.results)
+            
+            if pending_results >= batch_size:
+                batch_results = collector.get_and_clear_results()
+                if batch_results:
+                    try:
+                        written = write_batch_to_target(spark, batch_results, target_table, load_timestamp, logger)
+                        total_written += written
+                        batches_written += 1
+                        logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
+                    except Exception as e:
+                        logger.error(f"Batch write failed: {clean_error_message(str(e))}")
+    
+    remaining_results = collector.get_and_clear_results()
+    if remaining_results:
+        try:
+            written = write_batch_to_target(spark, remaining_results, target_table, load_timestamp, logger)
+            total_written += written
+            batches_written += 1
+            logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
+        except Exception as e:
+            logger.error(f"Final batch write failed: {clean_error_message(str(e))}")
+    
+    successful, failed, processed = collector.get_counts()
+    return total_written, successful, failed, batches_written
+
+
+def run_table_extraction(
+    spark,
+    dbutils,
+    target_table: str,
+    workspace_name: str,
+    sample_count: int = 10,
+    max_workers: int = 10,
+    batch_size: int = 1000,
+    retention_days: int = 90
+) -> dict:
+    """
+    Main entry point for table sample extraction.
+    
+    Args:
+        spark: SparkSession
+        dbutils: Databricks utilities
+        target_table: Target table name (catalog.schema.table)
+        workspace_name: Workspace identifier
+        sample_count: Samples per table (default: 10)
+        max_workers: Parallel workers (default: 10)
+        batch_size: Batch size for writes (default: 1000)
+        retention_days: Data retention period (default: 90)
+        
+    Returns:
+        Summary dict with extraction results
+    """
+    from jio_infosec_lib.utils import parse_target_table
+    
+    logger = setup_logging("table_extractor")
+    target = parse_target_table(target_table)
+    
+    logger.info(f"Workspace: {workspace_name}")
+    logger.info(f"Target table: {target['full_name']}")
+    logger.info(f"Sample count: {sample_count}")
+    logger.info(f"Max workers: {max_workers}")
+    logger.info(f"Batch size: {batch_size}")
+    logger.info(f"Retention days: {retention_days}")
+    
+    # Set catalog and schema
+    spark.sql(f"USE CATALOG {target['catalog']}")
+    spark.sql(f"USE SCHEMA {target['schema']}")
+    
+    # Housekeeping
+    housekeeping_deleted = run_housekeeping(spark, target, retention_days, logger)
+    
+    # Discover tables
+    tables = discover_tables(spark, logger)
+    
+    if not tables:
+        return {
+            "status": "FAILED",
+            "workspace": workspace_name,
+            "target": target["full_name"],
+            "error": "No accessible tables found in Unity Catalog"
+        }
+    
+    logger.info(f"Discovered {len(tables)} tables to sample")
+    
+    # Extract samples
+    start_time = datetime.now()
+    
+    total_written, successful, failed, batches_written = extract_and_write_incremental(
+        spark=spark,
+        tables=tables,
+        sample_count=sample_count,
+        workspace_name=workspace_name,
+        max_workers=max_workers,
+        batch_size=batch_size,
+        target_table=target,
+        logger=logger
+    )
+    
+    extraction_duration = (datetime.now() - start_time).total_seconds()
+    
+    if total_written == 0:
+        return {
+            "status": "FAILED",
+            "workspace": workspace_name,
+            "target": target["full_name"],
+            "error": "No samples could be extracted from any table",
+            "tables_attempted": len(tables),
+            "tables_failed": failed
+        }
+    
+    target_count = spark.table(target['full_name']).count()
+    
+    return {
+        "status": "SUCCESS",
+        "timestamp": datetime.now().isoformat(),
+        "workspace_name": workspace_name,
+        "target_table": target["full_name"],
+        "sample_count_per_table": sample_count,
+        "max_workers": max_workers,
+        "batch_size": batch_size,
+        "retention_days": retention_days,
+        "tables_discovered": len(tables),
+        "tables_sampled": successful,
+        "tables_failed": failed,
+        "rows_written": total_written,
+        "batches_written": batches_written,
+        "housekeeping_deleted": housekeeping_deleted,
+        "extraction_duration_seconds": round(extraction_duration, 1),
+        "total_rows_in_target": target_count
+    }

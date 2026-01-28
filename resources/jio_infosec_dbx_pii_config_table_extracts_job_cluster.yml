@@ -39,6 +39,9 @@ resources:
         - task_key: tsk_pii_tag_column_mapping
           description: "Extract pii_tag_column_mapping from all catalogs"
           job_cluster_key: pii_extraction_cluster
+          # Library dependency - protected wheel package
+          libraries:
+            - whl: "${var.wheel_path}"
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
@@ -48,6 +51,9 @@ resources:
         - task_key: tsk_pii_tag_mask_mapping
           description: "Extract pii_tag_mask_mapping from all catalogs"
           job_cluster_key: pii_extraction_cluster
+          # Library dependency - protected wheel package
+          libraries:
+            - whl: "${var.wheel_path}"
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:

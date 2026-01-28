@@ -3,6 +3,7 @@
 
 # Deployment reports (auto-generated)
 scripts/deployment_report_*.json
+reports/
 
 # Python
 __pycache__/
@@ -10,6 +11,21 @@ __pycache__/
 *$py.class
 .Python
 *.so
+
+# Build artifacts
+build/
+build_protected/
+dist/
+*.egg-info/
+src/*.egg-info/
+
+# PyArmor
+.pyarmor/
+.pyarmor_capsule/
+pytransform/
+
+# Wheel files (built locally, should be deployed separately)
+*.whl
 
 # IDE
 .idea/
@@ -25,3 +41,9 @@ Thumbs.db
 # Backup files
 *.backup
 *.bak
+
+# Environment
+.env
+.venv/
+venv/
+env/
