@@ -64,13 +64,21 @@ variables:
   sample_retention_days:
     description: "Days to retain sample data (older data will be deleted)"
     default: "90"
-  wheel_path:
-    description: "Path to the jio_infosec_lib wheel file"
-    default: "../dist/jio_infosec_lib-1.0.0-py3-none-any.whl"
-
 # Workspace
 workspace:
   root_path: "/Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE/jio_infosec_dbx_pii_config_table_extracts"
+
+# Sync exclusions - prevent local-only files from being deployed
+sync:
+  exclude:
+    - scripts/
+    - src/
+    - build_protected/
+    - .venv/
+    - .venv312/
+    - pyproject.toml
+    - reports/
+    - "*.md"
 
 # Include job configurations
 include:

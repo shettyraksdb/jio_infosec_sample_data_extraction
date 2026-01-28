@@ -7,13 +7,17 @@ This script:
 2. Builds a wheel package from the obfuscated code
 3. Outputs the wheel to the dist/ directory
 
-Usage:
-    python build_protected_wheel.py
-    python build_protected_wheel.py --clean
-    python build_protected_wheel.py --no-obfuscate  # Build without protection (for testing)
+Usage (from project root):
+    python scripts/build_protected_wheel.py
+    python scripts/build_protected_wheel.py --clean
+    python scripts/build_protected_wheel.py --no-obfuscate  # Build without protection (for testing)
 
 Requirements:
     pip install pyarmor setuptools wheel build
+    
+IMPORTANT: Build with Python 3.12 to match Databricks runtime:
+    source .venv312/bin/activate
+    python scripts/build_protected_wheel.py
 """
 
 import argparse
@@ -23,15 +27,16 @@ import sys
 from pathlib import Path
 
 
-# Configuration
+# Get project root (parent of scripts directory)
+SCRIPT_DIR = Path(__file__).parent.resolve()
+PROJECT_ROOT = SCRIPT_DIR.parent
+
+# Configuration - paths relative to project root
 PACKAGE_NAME = "jio_infosec_lib"
 VERSION = "1.0.0"
-SRC_DIR = Path("src")
-BUILD_DIR = Path("build_protected")
-DIST_DIR = Path("dist")
-
-# PyArmor test password (for testing only - use proper licensing in production)
-TEST_PASSWORD = "1234"
+SRC_DIR = PROJECT_ROOT / "src"
+BUILD_DIR = PROJECT_ROOT / "build_protected"
+DIST_DIR = PROJECT_ROOT / "dist"
 
 
 def clean_build_artifacts():
@@ -39,9 +44,9 @@ def clean_build_artifacts():
     dirs_to_clean = [
         BUILD_DIR,
         DIST_DIR,
-        Path("build"),
-        Path("src/jio_infosec_lib.egg-info"),
-        Path(".pyarmor"),
+        PROJECT_ROOT / "build",
+        PROJECT_ROOT / "src" / "jio_infosec_lib.egg-info",
+        PROJECT_ROOT / ".pyarmor",
     ]
     
     for d in dirs_to_clean:
@@ -50,9 +55,10 @@ def clean_build_artifacts():
             shutil.rmtree(d)
     
     # Clean __pycache__ directories
-    for pycache in Path(".").rglob("__pycache__"):
-        print(f"Removing {pycache}...")
-        shutil.rmtree(pycache)
+    for pycache in PROJECT_ROOT.rglob("__pycache__"):
+        if ".venv" not in str(pycache):
+            print(f"Removing {pycache}...")
+            shutil.rmtree(pycache)
     
     print("Clean complete.")
 
@@ -76,6 +82,19 @@ def check_pyarmor_installed():
     return False
 
 
+def check_python_version():
+    """Check Python version for Databricks compatibility."""
+    version = sys.version_info
+    print(f"Python version: {version.major}.{version.minor}.{version.micro}")
+    
+    if version.major != 3 or version.minor != 12:
+        print(f"\nWARNING: You are using Python {version.major}.{version.minor}")
+        print("Databricks uses Python 3.12. The wheel may not work!")
+        print("Use: source .venv312/bin/activate")
+        return False
+    return True
+
+
 def obfuscate_source():
     """Obfuscate the source code using PyArmor."""
     print("\n" + "=" * 60)
@@ -92,10 +111,11 @@ def obfuscate_source():
     build_src.mkdir()
     
     # PyArmor obfuscation command
-    # Using basic obfuscation for maximum compatibility
+    # Target Linux platform for Databricks compatibility
     cmd = [
         "pyarmor", "gen",
-        "--output", str(build_src / PACKAGE_NAME),
+        "--platform", "linux.x86_64",
+        "--output", str(build_src),
         str(SRC_DIR / PACKAGE_NAME)
     ]
     
@@ -110,7 +130,7 @@ def obfuscate_source():
         return False
     
     print("Obfuscation complete.")
-    print(f"Output: {build_src / PACKAGE_NAME}")
+    print(f"Output: {build_src}")
     return True
 
 
@@ -121,12 +141,13 @@ def copy_build_files():
     print("=" * 60)
     
     # Copy pyproject.toml
-    shutil.copy("pyproject.toml", BUILD_DIR)
+    shutil.copy(PROJECT_ROOT / "pyproject.toml", BUILD_DIR)
     print(f"Copied pyproject.toml to {BUILD_DIR}")
     
     # Copy README if exists
-    if Path("README.md").exists():
-        shutil.copy("README.md", BUILD_DIR)
+    readme_path = PROJECT_ROOT / "README.md"
+    if readme_path.exists():
+        shutil.copy(readme_path, BUILD_DIR)
         print(f"Copied README.md to {BUILD_DIR}")
     
     return True
@@ -198,7 +219,7 @@ def build_unprotected_wheel():
         sys.executable, "-m", "build",
         "--wheel",
         "--outdir", str(DIST_DIR),
-        "."
+        str(PROJECT_ROOT)
     ]
     
     print(f"Running: {' '.join(cmd)}")
@@ -214,7 +235,7 @@ def build_unprotected_wheel():
             sys.executable, "-m", "pip", "wheel",
             "--no-deps",
             "--wheel-dir", str(DIST_DIR),
-            "."
+            str(PROJECT_ROOT)
         ]
         result = subprocess.run(cmd_alt, capture_output=True, text=True)
         
@@ -260,6 +281,9 @@ def main():
         clean_build_artifacts()
         return 0
     
+    # Check Python version
+    check_python_version()
+    
     if args.no_obfuscate:
         if build_unprotected_wheel():
             print("\n" + "=" * 60)
@@ -267,7 +291,6 @@ def main():
             print("=" * 60)
             print(f"Wheel location: {DIST_DIR}/")
             print("\nWARNING: This wheel is NOT protected!")
-            print("Use without --no-obfuscate for production builds.")
             return 0
         return 1
     
@@ -289,10 +312,6 @@ def main():
     print("BUILD COMPLETE")
     print("=" * 60)
     print(f"Protected wheel location: {DIST_DIR}/")
-    print("\nTo install on Databricks:")
-    print("  1. Upload the wheel to a Unity Catalog volume or DBFS")
-    print("  2. Add as library dependency in job configuration")
-    print("  3. Or install manually: %pip install /path/to/wheel.whl")
     
     return 0
 

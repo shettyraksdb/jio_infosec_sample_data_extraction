@@ -10,7 +10,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
 
-from jio_infosec_lib.utils import (
+from .utils import (
     ThreadSafeCollector,
     clean_error_message,
     setup_logging,
@@ -294,7 +294,7 @@ def run_table_extraction(
     Returns:
         Summary dict with extraction results
     """
-    from jio_infosec_lib.utils import parse_target_table
+    from .utils import parse_target_table
     
     logger = setup_logging("table_extractor")
     target = parse_target_table(target_table)

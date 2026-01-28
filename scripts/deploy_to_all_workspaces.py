@@ -42,6 +42,100 @@ class DeploymentStatus(str, Enum):
     VALIDATION_FAILED = "VALIDATION_FAILED"
 
 
+def build_protected_wheel(bundle_path: str) -> bool:
+    """
+    Build the PyArmor-protected wheel package.
+    
+    Args:
+        bundle_path: Path to the DAB bundle directory
+        
+    Returns:
+        True if build succeeded, False otherwise
+    """
+    build_script = Path(bundle_path) / "scripts" / "build_protected_wheel.py"
+    
+    if not build_script.exists():
+        print(f"  Warning: build_protected_wheel.py not found at {build_script}")
+        print("  Skipping wheel build...")
+        return True  # Not an error, just skip
+    
+    print("\n" + "=" * 70)
+    print("  BUILDING PROTECTED WHEEL")
+    print("=" * 70)
+    
+    # Check for virtual environment with build dependencies
+    # Prefer .venv312 (Python 3.12 for Databricks compatibility)
+    venv312_path = Path(bundle_path) / ".venv312"
+    venv_path = Path(bundle_path) / ".venv"
+    
+    if venv312_path.exists() and (venv312_path / "bin" / "python").exists():
+        python_executable = str(venv312_path / "bin" / "python")
+        print(f"  Using Python 3.12 virtual environment: {venv312_path}")
+    elif venv_path.exists() and (venv_path / "bin" / "python").exists():
+        python_executable = str(venv_path / "bin" / "python")
+        print(f"  Using virtual environment: {venv_path}")
+    else:
+        # Try to create venv and install dependencies
+        print("  No virtual environment found. Creating one...")
+        print("  NOTE: For Databricks compatibility, use Python 3.12:")
+        print("        python3.12 -m venv .venv312")
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(venv_path)],
+                cwd=bundle_path,
+                check=True,
+                capture_output=True,
+                timeout=60
+            )
+            venv_python = venv_path / "bin" / "python"
+            print("  Installing build dependencies (pyarmor, build, wheel)...")
+            subprocess.run(
+                [str(venv_python), "-m", "pip", "install", "pyarmor", "build", "wheel", "--quiet"],
+                cwd=bundle_path,
+                check=True,
+                capture_output=True,
+                timeout=120
+            )
+            python_executable = str(venv_python)
+            print("  ✓ Virtual environment created and dependencies installed")
+        except Exception as e:
+            print(f"  ✗ Failed to set up virtual environment: {e}")
+            print("  Try manually: python3.12 -m venv .venv312 && source .venv312/bin/activate && pip install pyarmor build wheel")
+            return False
+    
+    try:
+        # Run the build script with venv python
+        result = subprocess.run(
+            [python_executable, str(build_script)],
+            cwd=bundle_path,
+            capture_output=True,
+            text=True,
+            timeout=300  # 5 minute timeout
+        )
+        
+        if result.returncode == 0:
+            print("  ✓ Wheel build completed successfully")
+            # Show wheel location
+            dist_dir = Path(bundle_path) / "dist"
+            if dist_dir.exists():
+                wheels = list(dist_dir.glob("*.whl"))
+                if wheels:
+                    print(f"  ✓ Built wheel: {wheels[0].name}")
+            return True
+        else:
+            print(f"  ✗ Wheel build failed!")
+            print(f"  STDOUT: {result.stdout[-500:] if result.stdout else 'None'}")
+            print(f"  STDERR: {result.stderr[-500:] if result.stderr else 'None'}")
+            return False
+            
+    except subprocess.TimeoutExpired:
+        print("  ✗ Wheel build timed out (5 minutes)")
+        return False
+    except Exception as e:
+        print(f"  ✗ Wheel build error: {e}")
+        return False
+
+
 # =============================================================================
 # ERROR PATTERNS AND SOLUTIONS
 # =============================================================================
@@ -768,7 +862,7 @@ def deploy_to_workspace(
     if not success:
         error_msg = stderr or stdout or ""
         if is_state_conflict_error(error_msg, stdout, stderr):
-            print(f" {error_msg[:300]}! Destroying and retrying...")
+            print(f" {error_msg}! Destroying and retrying...")
             
             # Destroy the bundle
             print(f"  [RETRY 1/2] Destroying existing bundle state...")
@@ -1176,6 +1270,11 @@ Note: State conflicts are automatically handled (destroy & retry).
         action="store_true",
         help="Skip confirmation prompt"
     )
+    parser.add_argument(
+        "--skip-wheel-build",
+        action="store_true",
+        help="Skip building the protected wheel (assumes wheel already exists)"
+    )
     
     args = parser.parse_args()
     
@@ -1262,6 +1361,15 @@ Note: State conflicts are automatically handled (destroy & retry).
         if confirm not in ['yes', 'y']:
             print("Deployment cancelled.")
             sys.exit(0)
+    
+    # Build protected wheel (unless skipped or dry run)
+    if not args.skip_wheel_build and not args.dry_run:
+        if not build_protected_wheel(str(bundle_path)):
+            print("\n✗ Wheel build failed. Deployment aborted.")
+            print("  Use --skip-wheel-build to skip this step if wheel already exists.")
+            sys.exit(1)
+    elif args.skip_wheel_build:
+        print("\n  Skipping wheel build (--skip-wheel-build)")
     
     # Run deployments
     report = deploy_to_all_workspaces(

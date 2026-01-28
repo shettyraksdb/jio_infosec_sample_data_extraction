@@ -41,7 +41,7 @@ resources:
           job_cluster_key: pii_extraction_cluster
           # Library dependency - protected wheel package
           libraries:
-            - whl: "${var.wheel_path}"
+            - whl: ../dist/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
@@ -53,7 +53,7 @@ resources:
           job_cluster_key: pii_extraction_cluster
           # Library dependency - protected wheel package
           libraries:
-            - whl: "${var.wheel_path}"
+            - whl: ../dist/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:

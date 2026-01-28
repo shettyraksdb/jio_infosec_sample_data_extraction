@@ -11,7 +11,7 @@ from functools import reduce
 from pyspark.sql.functions import lit, current_timestamp
 from delta.tables import DeltaTable
 
-from jio_infosec_lib.utils import (
+from .utils import (
     clean_error_message,
     setup_logging,
     PII_TABLE_MERGE_KEYS,
@@ -162,7 +162,7 @@ def run_pii_extraction(
     Returns:
         Summary dict with extraction results
     """
-    from jio_infosec_lib.utils import parse_target_table
+    from .utils import parse_target_table
     
     logger = setup_logging("pii_extractor")
     target = parse_target_table(target_table)
