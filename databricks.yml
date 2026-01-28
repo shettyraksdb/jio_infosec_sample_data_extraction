@@ -64,15 +64,35 @@ variables:
   sample_retention_days:
     description: "Days to retain sample data (older data will be deleted)"
     default: "90"
+  # Volume Sample Extraction variables
+  target_table_volumes:
+    description: "Target table for volume sample data"
+    default: "jio_infosec_prod.pii_data_classification.infosec_dbx_volume_sample_data"
+  volume_schedule_cron:
+    description: "Quartz cron expression for volume sample job schedule (default: daily at 5 AM)"
+    default: "0 0 5 * * ?"
+  volume_sample_rows:
+    description: "Number of sample rows to extract per file"
+    default: "10"
+  volume_max_files:
+    description: "Maximum files to sample per volume"
+    default: "5"
+  volume_max_workers:
+    description: "Maximum parallel workers for volume extraction"
+    default: "10"
+  volume_retention_days:
+    description: "Days to retain volume sample data (older data will be deleted)"
+    default: "90"
 # Workspace
 workspace:
   root_path: "/Workspace/Jio_Infosec_Remote_Jobs_DO_NOT_DELETE/jio_infosec_dbx_pii_config_table_extracts"
 
-# Sync exclusions - prevent local-only files from being deployed
+# Sync settings - control what gets deployed
 sync:
   exclude:
     - scripts/
     - src/
+    - dist/
     - build_protected/
     - .venv/
     - .venv312/
@@ -84,6 +104,7 @@ sync:
 include:
   - resources/jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
   - resources/jio_infosec_dbx_table_sample_extracts_job.yml
+  - resources/jio_infosec_dbx_volume_sample_extracts_job.yml
 
 # Targets
 targets:

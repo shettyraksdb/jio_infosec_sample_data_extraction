@@ -179,7 +179,8 @@ EXCLUDED_CATALOG_PREFIXES = ('system', '__')
 SUPPORTED_EXTENSIONS = {'.csv', '.json', '.parquet', '.txt', '.tsv'}
 
 # Merge keys for different target tables
-TABLE_MERGE_KEYS = ["workspace_name", "catalog_name", "schema_name", "table_name"]
+# Note: workspace_name excluded to keep only one entry per table across all workspaces
+TABLE_MERGE_KEYS = ["catalog_name", "schema_name", "table_name"]
 VOLUME_MERGE_KEYS = ["workspace_name", "catalog_name", "schema_name", "volume_name", "file_path"]
 
 # PII table merge key mapping

@@ -42,13 +42,12 @@ def discover_volumes(spark, logger) -> list:
     """
     query = """
         SELECT 
-            catalog_name,
-            schema_name,
+            volume_catalog,
+            volume_schema,
             volume_name,
-            volume_type,
-            full_name
+            volume_type
         FROM system.information_schema.volumes
-        ORDER BY catalog_name, schema_name, volume_name
+        ORDER BY volume_catalog, volume_schema, volume_name
     """
     
     try:
@@ -56,8 +55,8 @@ def discover_volumes(spark, logger) -> list:
         volumes = []
         
         for row in volumes_df.collect():
-            catalog = row['catalog_name']
-            schema = row['schema_name']
+            catalog = row['volume_catalog']
+            schema = row['volume_schema']
             volume_name = row['volume_name']
             
             if not should_exclude_catalog_schema(catalog, schema):

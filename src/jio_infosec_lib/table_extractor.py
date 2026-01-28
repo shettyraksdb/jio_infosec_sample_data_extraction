@@ -171,10 +171,37 @@ def write_batch_to_target(spark, results: list, target_table: dict, load_timesta
             merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in TABLE_MERGE_KEYS])
             
             delta_table = DeltaTable.forName(spark, target_table['full_name'])
+            
+            # Conditional merge: only update/insert if source has no error
+            # This keeps the latest successful (non-error) entry per table
             delta_table.alias("target").merge(
                 df_batch.alias("source"),
                 merge_condition
-            ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
+            ).whenMatchedUpdate(
+                # Only update if source has no error (success replaces error or older success)
+                condition="source.error_msg IS NULL",
+                set={
+                    "workspace_name": "source.workspace_name",
+                    "catalog_name": "source.catalog_name",
+                    "schema_name": "source.schema_name",
+                    "table_name": "source.table_name",
+                    "sample_data": "source.sample_data",
+                    "error_msg": "source.error_msg",
+                    "_load_timestamp": "source._load_timestamp"
+                }
+            ).whenNotMatchedInsert(
+                # Only insert if source has no error, OR if it's a new table (even with error)
+                # This ensures we track tables even if first attempt fails
+                values={
+                    "workspace_name": "source.workspace_name",
+                    "catalog_name": "source.catalog_name",
+                    "schema_name": "source.schema_name",
+                    "table_name": "source.table_name",
+                    "sample_data": "source.sample_data",
+                    "error_msg": "source.error_msg",
+                    "_load_timestamp": "source._load_timestamp"
+                }
+            ).execute()
         else:
             logger.info(f"Target table doesn't exist. Creating {target_table['full_name']}")
             df_batch.write.format("delta").saveAsTable(target_table['full_name'])
