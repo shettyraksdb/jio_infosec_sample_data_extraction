@@ -14,7 +14,7 @@ Features:
 Usage:
     python deploy_to_all_workspaces.py
     python deploy_to_all_workspaces.py --dry-run
-    python deploy_to_all_workspaces.py --parallel --max-workers 3
+    python deploy_to_all_workspaces.py --parallel --max-workers 10
     python deploy_to_all_workspaces.py --target prod --var run_as_identity=user@domain.com
     python deploy_to_all_workspaces.py --profiles adb-123,adb-456
 """
@@ -845,7 +845,7 @@ def deploy_to_all_workspaces(
     variables: Dict[str, str],
     dry_run: bool = False,
     parallel: bool = False,
-    max_workers: int = 3,
+    max_workers: int = 10,
     skip_validation: bool = False,
     force: bool = False
 ) -> DeploymentReport:
@@ -1097,7 +1097,7 @@ Examples:
     python deploy_to_all_workspaces.py --profiles adb-123,adb-456
     
   Parallel deployment:
-    python deploy_to_all_workspaces.py --parallel --max-workers 3
+    python deploy_to_all_workspaces.py --parallel --max-workers 10
 
 Note: State conflicts are automatically handled (destroy & retry).
         """
@@ -1125,8 +1125,8 @@ Note: State conflicts are automatically handled (destroy & retry).
     parser.add_argument(
         "--max-workers", "-w",
         type=int,
-        default=3,
-        help="Maximum parallel workers (default: 3)"
+        default=10,
+        help="Maximum parallel workers (default: 10)"
     )
     parser.add_argument(
         "--profiles",
