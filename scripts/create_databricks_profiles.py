@@ -126,38 +126,49 @@ def print_profile_summary(config: configparser.ConfigParser) -> None:
     print("=" * 60)
 
 
-def run_oauth_login(profile: Dict) -> bool:
+def run_oauth_login(profile: Dict, timeout: int = 60) -> str:
     """
     Run databricks auth login for an OAuth profile.
     
-    Returns True if successful, False otherwise.
+    Args:
+        profile: Profile configuration dict
+        timeout: Timeout in seconds (default: 60)
+    
+    Returns:
+        "success", "failed", or "timeout"
     """
     name = profile["name"]
     host = profile["host"].strip()  # Remove any trailing whitespace
     
     print(f"\n  Initiating OAuth login for profile: {name}")
     print(f"  Host: {host}")
+    print(f"  Timeout: {timeout}s")
     print("  " + "-" * 50)
     
     cmd = ["databricks", "auth", "login", "--host", host, "--profile", name]
     
     try:
-        # Run interactively so user can complete OAuth flow in browser
-        result = subprocess.run(cmd)
+        # Run with timeout - user must complete OAuth flow within timeout
+        result = subprocess.run(cmd, timeout=timeout)
         
         if result.returncode == 0:
             print(f"  ✓ OAuth login successful for profile: {name}")
-            return True
+            return "success"
         else:
             print(f"  ✗ OAuth login failed for profile: {name} (exit code: {result.returncode})")
-            return False
+            return "failed"
+    
+    except subprocess.TimeoutExpired:
+        print(f"  ⏱ OAuth login timed out for profile: {name} ({timeout}s)")
+        print(f"    Skipping to next profile...")
+        return "timeout"
             
     except FileNotFoundError:
         print("  ✗ Error: 'databricks' CLI not found. Please install it first.")
-        return False
+        return "failed"
     except Exception as e:
         print(f"  ✗ Error during OAuth login: {e}")
-        return False
+        return "failed"
 
 
 def main():
@@ -248,21 +259,32 @@ def main():
             
             success_count = 0
             failed_profiles = []
+            timed_out_profiles = []
             
             for p in oauth_profiles:
-                if run_oauth_login(p):
+                result = run_oauth_login(p, timeout=60)
+                if result == "success":
                     success_count += 1
+                elif result == "timeout":
+                    timed_out_profiles.append(p["name"])
                 else:
                     failed_profiles.append(p["name"])
             
             print("\n" + "-" * 60)
             print(f"OAuth login summary: {success_count}/{len(oauth_profiles)} successful")
             
+            if timed_out_profiles:
+                print(f"\nTimed out profiles: {', '.join(timed_out_profiles)}")
+            
             if failed_profiles:
-                print(f"\nFailed profiles: {', '.join(failed_profiles)}")
-                print("You can retry manually with:")
+                print(f"Failed profiles: {', '.join(failed_profiles)}")
+            
+            # Show retry commands for failed/timed out profiles
+            retry_profiles = failed_profiles + timed_out_profiles
+            if retry_profiles:
+                print("\nYou can retry manually with:")
                 for p in oauth_profiles:
-                    if p["name"] in failed_profiles:
+                    if p["name"] in retry_profiles:
                         print(f"  databricks auth login --host {p['host'].strip()} --profile {p['name']}")
         else:
             # Print next steps for OAuth profiles
