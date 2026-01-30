@@ -132,7 +132,7 @@ ERROR_PATTERNS: Dict[str, Tuple[str, List[str]]] = {
             "Check network connectivity to Databricks workspace",
             "Verify VPN connection if required",
             "Try again - might be temporary network issue",
-            "Increase timeout with longer --timeout value"
+            "Check if workspace URL is correct and accessible"
         ]
     ),
     "name or service not known": (
@@ -427,7 +427,7 @@ def run_databricks_command(
     profile: str,
     host: str,
     cwd: str,
-    timeout: int = 600
+    timeout: int = 120
 ) -> Tuple[int, str, str]:
     """
     Run a Databricks CLI command.
