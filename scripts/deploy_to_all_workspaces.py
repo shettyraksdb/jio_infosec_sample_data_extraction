@@ -47,7 +47,29 @@ class DeploymentStatus(str, Enum):
 # =============================================================================
 
 # Dictionary mapping error patterns to (reason, solutions)
+# Note: More specific patterns should come first as matching stops at first match
 ERROR_PATTERNS: Dict[str, Tuple[str, List[str]]] = {
+    # Terraform Provider Errors (check these BEFORE generic 403)
+    "failed to install provider": (
+        "Terraform provider download failed - Network/proxy issue",
+        [
+            "Check if corporate proxy is blocking registry.terraform.io",
+            "Set HTTP_PROXY and HTTPS_PROXY environment variables if behind proxy",
+            "Verify network connectivity to registry.terraform.io",
+            "Try: export HTTPS_PROXY=http://proxy.company.com:8080",
+            "Contact IT to whitelist registry.terraform.io and releases.hashicorp.com"
+        ]
+    ),
+    "terraform init": (
+        "Terraform initialization failed - Cannot download providers",
+        [
+            "Check network connectivity to registry.terraform.io",
+            "Set proxy environment variables: HTTP_PROXY, HTTPS_PROXY, NO_PROXY",
+            "Verify firewall allows outbound HTTPS to Terraform registry",
+            "Try running 'databricks bundle validate' to see detailed error"
+        ]
+    ),
+    
     # Authentication Errors
     "401": (
         "Authentication failed - Invalid or expired credentials",
