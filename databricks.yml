@@ -57,7 +57,7 @@ variables:
     default: "0 0 4 * * ?"
   sample_max_workers:
     description: "Maximum parallel workers for sample extraction"
-    default: "10"
+    default: "25"
   sample_batch_size:
     description: "Number of tables to process before writing to target"
     default: "1000"
@@ -79,7 +79,7 @@ variables:
     default: "5"
   volume_max_workers:
     description: "Maximum parallel workers for volume extraction"
-    default: "10"
+    default: "25"
   volume_retention_days:
     description: "Days to retain volume sample data (older data will be deleted)"
     default: "90"
