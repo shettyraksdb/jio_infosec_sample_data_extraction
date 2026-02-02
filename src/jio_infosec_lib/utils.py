@@ -172,8 +172,11 @@ VOLUME_SAMPLE_SCHEMA = StructType([
 # =============================================================================
 
 # Schemas/catalogs to exclude from discovery
-EXCLUDED_SCHEMAS = {'information_schema', '__internal__', 'default', 'samples'}
-EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_infosec_prod')
+EXCLUDED_SCHEMAS = {
+    'information_schema', '__internal__', 'default', 'samples',
+    'accuweather', 'bakehouse', 'tpcds_sf1', 'nytaxi'
+}
+EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_infosec_prod', 'sample')
 
 # Supported file extensions for volume extraction
 SUPPORTED_EXTENSIONS = {'.csv', '.json', '.parquet', '.txt', '.tsv'}
