@@ -92,15 +92,18 @@ def discover_tables(spark, logger) -> list:
         return []
 
 
-def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str) -> dict:
+def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str, max_scan_rows: int = 10000) -> dict:
     """
     Extract N sample records from a table and convert to JSON.
+    
+    First limits to max_scan_rows to cap the scan, then samples from those rows.
     
     Args:
         spark: SparkSession
         table_info: Table info dict
         sample_count: Number of rows to sample
         workspace_name: Workspace identifier
+        max_scan_rows: Maximum rows to scan before sampling (default: 10000)
         
     Returns:
         Result dict with sample_data or error
@@ -108,7 +111,12 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
     full_path = table_info["full_path"]
     
     try:
-        df = spark.sql(f"SELECT * FROM {full_path} TABLESAMPLE ({sample_count} ROWS)")
+        # First limit to max_scan_rows, then sample from those
+        df = spark.sql(f"""
+            SELECT * FROM (
+                SELECT * FROM {full_path} LIMIT {max_scan_rows}
+            ) TABLESAMPLE ({sample_count} ROWS)
+        """)
         json_rows = df.toJSON().collect()
         sample_json = json.dumps(json_rows)
         
