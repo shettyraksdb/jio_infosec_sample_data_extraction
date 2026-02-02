@@ -1,6 +1,6 @@
 # Databricks Job Resource Configuration
 # Job: jio_infosec_dbx_volume_sample_extracts
-# Compute: Job Cluster (autoscaling 2-8 workers, memory optimized v5)
+# Compute: Job Cluster (single node - 1 driver + 1 worker)
 
 resources:
   jobs:
@@ -23,15 +23,13 @@ resources:
         on_failure:
           - "${var.notification_email}"
 
-      # Job cluster with autoscaling (2-8 workers)
+      # Job cluster with single worker (1 driver + 1 worker)
       job_clusters:
         - job_cluster_key: volume_sample_cluster
           new_cluster:
             spark_version: "${var.spark_version}"
             node_type_id: "${var.node_type_id}"
-            autoscale:
-              min_workers: ${var.min_workers}
-              max_workers: ${var.max_workers}
+            num_workers: 1
             data_security_mode: "SINGLE_USER"
 
       # Job tasks
@@ -56,7 +54,7 @@ resources:
       tags:
         project: "jio_infosec_volume_sampling"
         environment: "${var.env}"
-        compute_type: "job_cluster_autoscale"
+        compute_type: "job_cluster_single_node"
 
       # Settings
       timeout_seconds: 14400  # 4 hours
