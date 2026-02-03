@@ -178,20 +178,29 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
         partition_filter = get_latest_partition_filter(spark, table_info, logger)
         
         if partition_filter:
-            # Delta with partitions - sample from latest partition only
+            # Delta with partitions - use CTE for partition pruning
+            # CTE ensures partition filter is applied first for optimal pruning
             df = spark.sql(f"""
-                SELECT * FROM (
+                WITH partitioned_data AS (
                     SELECT * FROM {full_path}
                     WHERE {partition_filter}
+                ),
+                limited_data AS (
+                    SELECT * FROM partitioned_data
                     LIMIT {max_scan_rows}
-                ) TABLESAMPLE ({sample_count} ROWS)
+                )
+                SELECT * FROM limited_data
+                TABLESAMPLE ({sample_count} ROWS)
             """)
         else:
-            # Non-partitioned or non-Delta - use standard approach
+            # Non-partitioned or non-Delta - use CTE approach
             df = spark.sql(f"""
-                SELECT * FROM (
-                    SELECT * FROM {full_path} LIMIT {max_scan_rows}
-                ) TABLESAMPLE ({sample_count} ROWS)
+                WITH limited_data AS (
+                    SELECT * FROM {full_path}
+                    LIMIT {max_scan_rows}
+                )
+                SELECT * FROM limited_data
+                TABLESAMPLE ({sample_count} ROWS)
             """)
         
         json_rows = df.toJSON().collect()
