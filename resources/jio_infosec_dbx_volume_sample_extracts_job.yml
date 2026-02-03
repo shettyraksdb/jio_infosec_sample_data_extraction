@@ -12,11 +12,7 @@ resources:
       run_as:
         service_principal_name: "${var.run_as_identity}"
 
-      # Schedule configuration (default: daily at 5 AM IST - offset from table extraction)
-      schedule:
-        quartz_cron_expression: "${var.volume_schedule_cron}"
-        timezone_id: "${var.schedule_timezone}"
-        pause_status: UNPAUSED
+      # No schedule - run manually or via combined workflow
 
       # Email notifications on failure
       email_notifications:
