@@ -30,7 +30,7 @@ resources:
           new_cluster:
             spark_version: "${var.spark_version}"
             node_type_id: "${var.node_type_id}"
-            num_workers: 3
+            num_workers: 1
             runtime_engine: "PHOTON"
             data_security_mode: "SINGLE_USER"
 

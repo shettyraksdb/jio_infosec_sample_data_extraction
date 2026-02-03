@@ -40,8 +40,8 @@ variables:
     description: "Minimum workers for autoscaling"
     default: "1"
   max_workers:
-    description: "Maximum workers for autoscaling"
-    default: "3"
+    description: "Number of workers (fixed, no autoscaling)"
+    default: "1"
   # Table Sample Extraction variables
   sample_count:
     description: "Number of sample records to extract per table"
