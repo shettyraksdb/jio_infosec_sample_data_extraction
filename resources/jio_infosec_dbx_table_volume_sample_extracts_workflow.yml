@@ -1,13 +1,13 @@
 # Databricks Job Resource Configuration
-# Job: jio_infosec_dbx_combined_extraction_workflow
+# Job: jio_infosec_dbx_table_volume_sample_extracts_workflow
 # Workflow: Table -> Volume -> PII (sequential tasks)
 # Compute: Job Cluster (single node - 1 driver + 1 worker)
 
 resources:
   jobs:
-    jio_infosec_dbx_combined_extraction_workflow:
-      name: "jio_infosec_dbx_combined_extraction_workflow"
-      description: "Combined workflow: Table Samples -> Volume Samples -> PII Config extraction"
+    jio_infosec_dbx_table_volume_sample_extracts_workflow:
+      name: "jio_infosec_dbx_table_volume_sample_extracts_workflow"
+      description: "Table and Volume sample extraction workflow with PII config consolidation"
       
       # Run as specified user or service principal
       run_as:
@@ -101,7 +101,7 @@ resources:
 
       # Tags
       tags:
-        project: "jio_infosec_combined_extraction"
+        project: "jio_infosec_table_volume_sample_extraction"
         environment: "${var.env}"
         compute_type: "job_cluster_single_node"
 
