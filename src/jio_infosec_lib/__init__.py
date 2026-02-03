@@ -14,6 +14,12 @@ from .utils import (
     clean_error_message,
     parse_target_table,
     setup_logging,
+    # Validation
+    ValidationError,
+    validate_positive_int,
+    validate_table_name,
+    validate_workspace_name,
+    validate_extraction_params,
 )
 
 from .table_extractor import run_table_extraction
@@ -28,6 +34,12 @@ __all__ = [
     "clean_error_message",
     "parse_target_table",
     "setup_logging",
+    # Validation
+    "ValidationError",
+    "validate_positive_int",
+    "validate_table_name",
+    "validate_workspace_name",
+    "validate_extraction_params",
     # Main functions
     "run_table_extraction",
     "run_pii_extraction",

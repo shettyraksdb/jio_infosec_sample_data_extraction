@@ -6,6 +6,7 @@ and consolidates into a single target table with JSON-formatted sample data.
 """
 
 import json
+import time
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
@@ -16,6 +17,10 @@ from .utils import (
     setup_logging,
     run_housekeeping,
     parse_target_table,
+    validate_table_name,
+    validate_workspace_name,
+    validate_extraction_params,
+    ValidationError,
     TABLE_SAMPLE_SCHEMA,
     TABLE_MERGE_KEYS,
     TABLE_CONFIG_SCHEMA,
@@ -23,6 +28,67 @@ from .utils import (
     EXCLUDED_SCHEMAS,
     EXCLUDED_CATALOG_PREFIXES,
 )
+
+
+# =============================================================================
+# RETRY LOGIC
+# =============================================================================
+
+def extract_with_retry(
+    spark,
+    table_info: dict,
+    sample_count: int,
+    workspace_name: str,
+    logger,
+    max_retries: int = 2,
+    retry_delay: float = 1.0
+) -> dict:
+    """
+    Extract sample with retry logic for transient failures.
+    
+    Args:
+        spark: SparkSession
+        table_info: Table info dict
+        sample_count: Number of samples
+        workspace_name: Workspace identifier
+        logger: Logger instance
+        max_retries: Maximum retry attempts (default: 2)
+        retry_delay: Delay between retries in seconds (default: 1.0)
+        
+    Returns:
+        Result dict from extract_sample_as_json
+    """
+    last_error = None
+    
+    for attempt in range(max_retries + 1):
+        result = extract_sample_as_json(spark, table_info, sample_count, workspace_name, logger)
+        
+        if result.get("success"):
+            if attempt > 0:
+                logger.debug(f"Table {table_info['full_path']} succeeded on retry {attempt}")
+            return result
+        
+        last_error = result.get("error", "Unknown error")
+        
+        # Check if error is retryable (transient errors)
+        retryable_errors = [
+            "timeout", "connection", "unavailable", "throttl",
+            "rate limit", "temporary", "try again", "503", "504"
+        ]
+        
+        is_retryable = any(err in last_error.lower() for err in retryable_errors)
+        
+        if not is_retryable or attempt >= max_retries:
+            # Non-retryable error or max retries reached
+            if attempt > 0:
+                result["error"] = f"{last_error} (after {attempt + 1} attempts)"
+            return result
+        
+        # Wait before retry
+        logger.debug(f"Retrying {table_info['full_path']} (attempt {attempt + 2}/{max_retries + 1}): {last_error}")
+        time.sleep(retry_delay * (attempt + 1))  # Exponential backoff
+    
+    return result
 
 
 def should_exclude_table(catalog: str, schema: str, table: str) -> bool:
@@ -473,7 +539,8 @@ def extract_and_write_incremental(
     load_timestamp = datetime.now()
     
     def process_table(table_info):
-        result = extract_sample_as_json(spark, table_info, sample_count, workspace_name, logger)
+        # Use retry logic for transient failures
+        result = extract_with_retry(spark, table_info, sample_count, workspace_name, logger)
         count = collector.add_result(result)
         
         if count % 100 == 0:
@@ -481,7 +548,7 @@ def extract_and_write_incremental(
         
         return result
     
-    logger.info(f"Starting incremental extraction: {total} tables, batch size {batch_size}, {max_workers} workers")
+    logger.info(f"Starting incremental extraction: {total} tables, batch size {batch_size}, {max_workers} workers (with retry)")
     
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_table = {
@@ -550,8 +617,33 @@ def run_table_extraction(
         
     Returns:
         Summary dict with extraction results
+        
+    Raises:
+        ValidationError: If input parameters are invalid
     """
     logger = setup_logging("table_extractor")
+    
+    # Validate inputs
+    try:
+        target_table = validate_table_name(target_table, "target_table")
+        workspace_name = validate_workspace_name(workspace_name)
+        if config_table:
+            config_table = validate_table_name(config_table, "config_table")
+        
+        validated = validate_extraction_params(sample_count, max_workers, batch_size, retention_days)
+        sample_count = validated["sample_count"]
+        max_workers = validated["max_workers"]
+        batch_size = validated["batch_size"]
+        retention_days = validated["retention_days"]
+        
+    except ValidationError as e:
+        logger.error(f"Validation error: {str(e)}")
+        return {
+            "status": "FAILED",
+            "error": f"Input validation failed: {str(e)}",
+            "workspace": workspace_name if workspace_name else "unknown"
+        }
+    
     target = parse_target_table(target_table)
     
     logger.info(f"Workspace: {workspace_name}")

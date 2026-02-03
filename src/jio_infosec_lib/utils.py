@@ -207,6 +207,128 @@ TABLE_CONFIG_MERGE_KEYS = ["catalog_name", "schema_name", "table_name"]
 
 
 # =============================================================================
+# INPUT VALIDATION
+# =============================================================================
+
+class ValidationError(Exception):
+    """Raised when input validation fails."""
+    pass
+
+
+def validate_positive_int(value: int, name: str, min_val: int = 1, max_val: int = None) -> int:
+    """
+    Validate that a value is a positive integer within bounds.
+    
+    Args:
+        value: The value to validate
+        name: Parameter name for error messages
+        min_val: Minimum allowed value (default: 1)
+        max_val: Maximum allowed value (optional)
+        
+    Returns:
+        The validated value
+        
+    Raises:
+        ValidationError: If validation fails
+    """
+    if not isinstance(value, int):
+        raise ValidationError(f"{name} must be an integer, got {type(value).__name__}")
+    if value < min_val:
+        raise ValidationError(f"{name} must be at least {min_val}, got {value}")
+    if max_val is not None and value > max_val:
+        raise ValidationError(f"{name} must be at most {max_val}, got {value}")
+    return value
+
+
+def validate_table_name(table_name: str, name: str = "table_name") -> str:
+    """
+    Validate a fully qualified table name (catalog.schema.table).
+    
+    Args:
+        table_name: The table name to validate
+        name: Parameter name for error messages
+        
+    Returns:
+        The validated and stripped table name
+        
+    Raises:
+        ValidationError: If validation fails
+    """
+    if not table_name or not isinstance(table_name, str):
+        raise ValidationError(f"{name} must be a non-empty string")
+    
+    table_name = table_name.strip()
+    parts = table_name.split(".")
+    
+    if len(parts) != 3:
+        raise ValidationError(
+            f"{name} must be in format 'catalog.schema.table', got '{table_name}'"
+        )
+    
+    for i, part in enumerate(parts):
+        part = part.strip()
+        if not part:
+            raise ValidationError(f"{name} has empty component at position {i+1}")
+        # Check for invalid characters (basic check)
+        if any(c in part for c in [';', '--', '/*', '*/']):
+            raise ValidationError(f"{name} contains invalid characters")
+    
+    return table_name
+
+
+def validate_workspace_name(workspace_name: str) -> str:
+    """
+    Validate workspace name.
+    
+    Args:
+        workspace_name: The workspace name to validate
+        
+    Returns:
+        The validated and stripped workspace name
+        
+    Raises:
+        ValidationError: If validation fails
+    """
+    if not workspace_name or not isinstance(workspace_name, str):
+        raise ValidationError("workspace_name must be a non-empty string")
+    
+    workspace_name = workspace_name.strip()
+    if len(workspace_name) > 256:
+        raise ValidationError("workspace_name must be 256 characters or less")
+    
+    return workspace_name
+
+
+def validate_extraction_params(
+    sample_count: int,
+    max_workers: int,
+    batch_size: int,
+    retention_days: int
+) -> dict:
+    """
+    Validate all extraction parameters at once.
+    
+    Args:
+        sample_count: Number of samples per table
+        max_workers: Parallel workers
+        batch_size: Batch size for writes
+        retention_days: Data retention period
+        
+    Returns:
+        Dict of validated parameters
+        
+    Raises:
+        ValidationError: If any validation fails
+    """
+    return {
+        "sample_count": validate_positive_int(sample_count, "sample_count", min_val=1, max_val=1000),
+        "max_workers": validate_positive_int(max_workers, "max_workers", min_val=1, max_val=100),
+        "batch_size": validate_positive_int(batch_size, "batch_size", min_val=1, max_val=10000),
+        "retention_days": validate_positive_int(retention_days, "retention_days", min_val=1, max_val=3650),
+    }
+
+
+# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 
