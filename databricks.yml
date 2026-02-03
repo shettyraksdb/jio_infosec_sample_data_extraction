@@ -31,8 +31,8 @@ variables:
     description: "Email for failure notifications (leave default to disable)"
     default: "none@disabled.local"
   spark_version:
-    description: "Spark version for job cluster (Photon enabled)"
-    default: "17.3.x-photon-scala2.13"
+    description: "Spark version for job cluster (Photon enabled via runtime_engine)"
+    default: "17.3.x-scala2.13"
   node_type_id:
     description: "Node type (Azure DASv5 - AMD general purpose)"
     default: "Standard_D8as_v5"
