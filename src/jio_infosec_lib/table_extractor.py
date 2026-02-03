@@ -47,6 +47,64 @@ def should_exclude_table(catalog: str, schema: str, table: str) -> bool:
     return False
 
 
+def get_latest_partition_filter(spark, table_info: dict, logger) -> str:
+    """
+    For Delta partitioned tables, return a WHERE clause for the latest partition.
+    
+    Args:
+        spark: SparkSession
+        table_info: Table info dict with format information
+        logger: Logger instance
+        
+    Returns:
+        WHERE clause string for latest partition, or empty string if not applicable
+    """
+    from pyspark.sql.functions import col, max as spark_max
+    
+    # Only process Delta tables
+    table_format = table_info.get("format", "").upper()
+    if table_format != "DELTA":
+        return ""
+    
+    full_name = f"{table_info['catalog']}.{table_info['schema']}.{table_info['table']}"
+    
+    try:
+        # Get partition columns
+        partition_cols = [
+            c.name for c in spark.catalog.listColumns(full_name) 
+            if c.isPartition
+        ]
+        
+        if not partition_cols:
+            return ""
+        
+        # Get latest partition values
+        df = spark.read.format("delta").table(full_name)
+        latest_row = df.agg(*[spark_max(col(c)).alias(c) for c in partition_cols]).collect()[0]
+        
+        # Build WHERE clause with proper escaping
+        conditions = []
+        for c in partition_cols:
+            val = latest_row[c]
+            if val is None:
+                conditions.append(f"`{c}` IS NULL")
+            elif isinstance(val, str):
+                # Escape single quotes in string values
+                escaped_val = str(val).replace("'", "''")
+                conditions.append(f"`{c}` = '{escaped_val}'")
+            else:
+                conditions.append(f"`{c}` = {val}")
+        
+        partition_filter = " AND ".join(conditions)
+        logger.debug(f"Table {full_name}: Using partition filter: {partition_filter}")
+        return partition_filter
+        
+    except Exception as e:
+        # If partition detection fails, fall back to no filter
+        logger.debug(f"Could not get partition info for {full_name}: {clean_error_message(str(e))}")
+        return ""
+
+
 def discover_tables(spark, logger) -> list:
     """
     Discover all accessible tables in Unity Catalog.
@@ -56,14 +114,15 @@ def discover_tables(spark, logger) -> list:
         logger: Logger instance
         
     Returns:
-        List of table info dicts
+        List of table info dicts with format information
     """
     query = """
         SELECT 
             table_catalog,
             table_schema,
             table_name,
-            table_type
+            table_type,
+            data_source_format
         FROM system.information_schema.tables
         WHERE table_type IN ('MANAGED', 'EXTERNAL')
         ORDER BY table_catalog, table_schema, table_name
@@ -77,13 +136,15 @@ def discover_tables(spark, logger) -> list:
             catalog = row['table_catalog']
             schema = row['table_schema']
             table = row['table_name']
+            data_format = row['data_source_format'] or ''
             
             if not should_exclude_table(catalog, schema, table):
                 tables.append({
                     "catalog": catalog,
                     "schema": schema,
                     "table": table,
-                    "full_path": f"`{catalog}`.`{schema}`.`{table}`"
+                    "full_path": f"`{catalog}`.`{schema}`.`{table}`",
+                    "format": data_format
                 })
         
         return tables
@@ -92,17 +153,19 @@ def discover_tables(spark, logger) -> list:
         return []
 
 
-def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str, max_scan_rows: int = 10000) -> dict:
+def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str, logger, max_scan_rows: int = 10000) -> dict:
     """
     Extract N sample records from a table and convert to JSON.
     
-    First limits to max_scan_rows to cap the scan, then samples from those rows.
+    For Delta partitioned tables, samples from the latest partition only.
+    For other tables, limits to max_scan_rows then samples.
     
     Args:
         spark: SparkSession
-        table_info: Table info dict
+        table_info: Table info dict with format information
         sample_count: Number of rows to sample
         workspace_name: Workspace identifier
+        logger: Logger instance
         max_scan_rows: Maximum rows to scan before sampling (default: 10000)
         
     Returns:
@@ -111,12 +174,26 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
     full_path = table_info["full_path"]
     
     try:
-        # First limit to max_scan_rows, then sample from those
-        df = spark.sql(f"""
-            SELECT * FROM (
-                SELECT * FROM {full_path} LIMIT {max_scan_rows}
-            ) TABLESAMPLE ({sample_count} ROWS)
-        """)
+        # Check if Delta table with partitions - sample from latest partition
+        partition_filter = get_latest_partition_filter(spark, table_info, logger)
+        
+        if partition_filter:
+            # Delta with partitions - sample from latest partition only
+            df = spark.sql(f"""
+                SELECT * FROM (
+                    SELECT * FROM {full_path}
+                    WHERE {partition_filter}
+                    LIMIT {max_scan_rows}
+                ) TABLESAMPLE ({sample_count} ROWS)
+            """)
+        else:
+            # Non-partitioned or non-Delta - use standard approach
+            df = spark.sql(f"""
+                SELECT * FROM (
+                    SELECT * FROM {full_path} LIMIT {max_scan_rows}
+                ) TABLESAMPLE ({sample_count} ROWS)
+            """)
+        
         json_rows = df.toJSON().collect()
         sample_json = json.dumps(json_rows)
         
@@ -253,7 +330,7 @@ def extract_and_write_incremental(
     load_timestamp = datetime.now()
     
     def process_table(table_info):
-        result = extract_sample_as_json(spark, table_info, sample_count, workspace_name)
+        result = extract_sample_as_json(spark, table_info, sample_count, workspace_name, logger)
         count = collector.add_result(result)
         
         if count % 100 == 0:
