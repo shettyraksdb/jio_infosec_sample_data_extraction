@@ -186,7 +186,7 @@ EXCLUDED_SCHEMAS = {
     'information_schema', '__internal__', 'default',
     'pii_data_classification'  # Exclude output schema only
 }
-EXCLUDED_CATALOG_PREFIXES = ('system', '__')
+EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_enterprise_prod')
 
 # Supported file extensions for volume extraction
 SUPPORTED_EXTENSIONS = {'.csv', '.json', '.parquet', '.txt', '.tsv'}
