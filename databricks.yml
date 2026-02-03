@@ -108,6 +108,7 @@ include:
   - resources/jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
   - resources/jio_infosec_dbx_table_sample_extracts_job.yml
   - resources/jio_infosec_dbx_volume_sample_extracts_job.yml
+  - resources/jio_infosec_dbx_combined_extraction_workflow.yml
 
 # Targets
 targets:
