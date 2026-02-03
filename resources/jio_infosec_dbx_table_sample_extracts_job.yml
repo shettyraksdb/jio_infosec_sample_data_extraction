@@ -25,7 +25,7 @@ resources:
           new_cluster:
             spark_version: "${var.spark_version}"
             node_type_id: "${var.node_type_id}"
-            num_workers: 1
+            num_workers: 3
             runtime_engine: "PHOTON"
             data_security_mode: "SINGLE_USER"
 
@@ -55,5 +55,5 @@ resources:
         compute_type: "job_cluster_single_node"
 
       # Settings
-      timeout_seconds: 172800  # 48 hours
+      timeout_seconds: 432000  # 5 days
       max_concurrent_runs: 1

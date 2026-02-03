@@ -41,7 +41,7 @@ variables:
     default: "1"
   max_workers:
     description: "Maximum workers for autoscaling"
-    default: "8"
+    default: "3"
   # Table Sample Extraction variables
   sample_count:
     description: "Number of sample records to extract per table"
