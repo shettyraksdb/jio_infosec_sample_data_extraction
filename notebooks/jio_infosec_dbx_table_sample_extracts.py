@@ -13,6 +13,7 @@
 dbutils.widgets.text("sample_count", "10", "Number of sample records per table")
 dbutils.widgets.text("target_table", "catalog.schema.table", "Target Table (catalog.schema.table)")
 dbutils.widgets.text("workspace_name", "workspace", "Workspace identifier")
+dbutils.widgets.text("config_table", "", "Config Table for incremental processing (empty = full load)")
 dbutils.widgets.text("max_workers", "10", "Maximum parallel workers for extraction")
 dbutils.widgets.text("batch_size", "1000", "Number of tables to process before writing")
 dbutils.widgets.text("retention_days", "90", "Days to retain data (older data will be deleted)")
@@ -31,6 +32,7 @@ from jio_infosec_lib import run_table_extraction
 params = {
     "target_table": dbutils.widgets.get("target_table").strip(),
     "workspace_name": dbutils.widgets.get("workspace_name").strip(),
+    "config_table": dbutils.widgets.get("config_table").strip(),
     "sample_count": int(dbutils.widgets.get("sample_count").strip()),
     "max_workers": int(dbutils.widgets.get("max_workers").strip()),
     "batch_size": int(dbutils.widgets.get("batch_size").strip()),

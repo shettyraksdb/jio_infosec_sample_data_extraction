@@ -64,6 +64,9 @@ variables:
   sample_retention_days:
     description: "Days to retain sample data (older data will be deleted)"
     default: "90"
+  config_table:
+    description: "Config table for tracking table extraction state (incremental processing)"
+    default: "jio_infosec_prod.pii_data_classification.infosec_table_extraction_config"
   # Volume Sample Extraction variables
   target_table_volumes:
     description: "Target table for volume sample data"

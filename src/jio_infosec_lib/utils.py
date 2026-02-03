@@ -166,6 +166,16 @@ VOLUME_SAMPLE_SCHEMA = StructType([
     StructField("_load_timestamp", TimestampType(), False)
 ])
 
+# Schema for extraction config tracking (incremental processing)
+TABLE_CONFIG_SCHEMA = StructType([
+    StructField("catalog_name", StringType(), False),
+    StructField("schema_name", StringType(), False),
+    StructField("table_name", StringType(), False),
+    StructField("last_altered", TimestampType(), True),
+    StructField("last_processed", TimestampType(), False),
+    StructField("_load_timestamp", TimestampType(), False)
+])
+
 
 # =============================================================================
 # CONSTANTS
@@ -176,7 +186,7 @@ EXCLUDED_SCHEMAS = {
     'information_schema', '__internal__', 'default', 'samples',
     'accuweather', 'bakehouse', 'tpcds_sf1', 'nytaxi'
 }
-EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_infosec_prod', 'sample')
+EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_infosec_prod', 'samples')
 
 # Supported file extensions for volume extraction
 SUPPORTED_EXTENSIONS = {'.csv', '.json', '.parquet', '.txt', '.tsv'}
@@ -191,6 +201,9 @@ PII_TABLE_MERGE_KEYS = {
     "pii_tag_column_mapping": ["catalog_name", "schema_name", "table_name", "column_name"],
     "pii_tag_mask_mapping": ["pii_tag", "masking_function", "_source_table"]
 }
+
+# Config table merge keys for incremental processing
+TABLE_CONFIG_MERGE_KEYS = ["catalog_name", "schema_name", "table_name"]
 
 
 # =============================================================================

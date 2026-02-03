@@ -15,8 +15,11 @@ from .utils import (
     clean_error_message,
     setup_logging,
     run_housekeeping,
+    parse_target_table,
     TABLE_SAMPLE_SCHEMA,
     TABLE_MERGE_KEYS,
+    TABLE_CONFIG_SCHEMA,
+    TABLE_CONFIG_MERGE_KEYS,
     EXCLUDED_SCHEMAS,
     EXCLUDED_CATALOG_PREFIXES,
 )
@@ -114,7 +117,7 @@ def discover_tables(spark, logger) -> list:
         logger: Logger instance
         
     Returns:
-        List of table info dicts with format information
+        List of table info dicts with format and last_altered information
     """
     query = """
         SELECT 
@@ -122,7 +125,8 @@ def discover_tables(spark, logger) -> list:
             table_schema,
             table_name,
             table_type,
-            data_source_format
+            data_source_format,
+            last_altered
         FROM system.information_schema.tables
         WHERE table_type IN ('MANAGED', 'EXTERNAL')
         ORDER BY table_catalog, table_schema, table_name
@@ -137,6 +141,7 @@ def discover_tables(spark, logger) -> list:
             schema = row['table_schema']
             table = row['table_name']
             data_format = row['data_source_format'] or ''
+            last_altered = row['last_altered']
             
             if not should_exclude_table(catalog, schema, table):
                 tables.append({
@@ -144,13 +149,142 @@ def discover_tables(spark, logger) -> list:
                     "schema": schema,
                     "table": table,
                     "full_path": f"`{catalog}`.`{schema}`.`{table}`",
-                    "format": data_format
+                    "format": data_format,
+                    "last_altered": last_altered
                 })
         
         return tables
     except Exception as e:
         logger.error(f"Failed to discover tables: {clean_error_message(str(e))}")
         return []
+
+
+def load_config_state(spark, config_table: str, logger) -> dict:
+    """
+    Load existing config state from the config table.
+    
+    Args:
+        spark: SparkSession
+        config_table: Full config table name (catalog.schema.table)
+        logger: Logger instance
+        
+    Returns:
+        Dict mapping (catalog, schema, table) -> last_altered timestamp
+        Returns empty dict if config table doesn't exist (first run)
+    """
+    try:
+        if not spark.catalog.tableExists(config_table):
+            logger.info(f"Config table {config_table} doesn't exist - first run, will process all tables")
+            return {}
+        
+        config_df = spark.table(config_table)
+        state = {}
+        
+        for row in config_df.collect():
+            key = (row['catalog_name'], row['schema_name'], row['table_name'])
+            state[key] = row['last_altered']
+        
+        logger.info(f"Loaded config state for {len(state)} tables")
+        return state
+        
+    except Exception as e:
+        logger.warning(f"Failed to load config state: {clean_error_message(str(e))} - will process all tables")
+        return {}
+
+
+def get_changed_tables(tables: list, config_state: dict, logger) -> list:
+    """
+    Filter tables to only those that have changed since last run.
+    
+    Args:
+        tables: List of all discovered tables with last_altered
+        config_state: Dict mapping (catalog, schema, table) -> last_altered
+        logger: Logger instance
+        
+    Returns:
+        List of tables that are new or have been altered since last run
+    """
+    if not config_state:
+        # First run - process all tables
+        logger.info("No previous config state - processing all tables")
+        return tables
+    
+    changed = []
+    for table in tables:
+        key = (table['catalog'], table['schema'], table['table'])
+        stored_last_altered = config_state.get(key)
+        current_last_altered = table.get('last_altered')
+        
+        if stored_last_altered is None:
+            # New table
+            changed.append(table)
+        elif current_last_altered is not None and current_last_altered > stored_last_altered:
+            # Table has been altered
+            changed.append(table)
+    
+    logger.info(f"Found {len(changed)} changed tables out of {len(tables)} total")
+    return changed
+
+
+def update_config_table(spark, processed_tables: list, config_table: str, logger) -> int:
+    """
+    Update config table with processed tables' last_altered timestamps.
+    
+    Args:
+        spark: SparkSession
+        processed_tables: List of table info dicts that were processed
+        config_table: Full config table name
+        logger: Logger instance
+        
+    Returns:
+        Number of config records updated
+    """
+    if not processed_tables:
+        return 0
+    
+    load_timestamp = datetime.now()
+    rows = []
+    
+    for table in processed_tables:
+        rows.append({
+            "catalog_name": table['catalog'],
+            "schema_name": table['schema'],
+            "table_name": table['table'],
+            "last_altered": table.get('last_altered'),
+            "last_processed": load_timestamp,
+            "_load_timestamp": load_timestamp
+        })
+    
+    df_config = spark.createDataFrame(rows, TABLE_CONFIG_SCHEMA)
+    config_parsed = parse_target_table(config_table)
+    
+    try:
+        # Ensure catalog and schema exist
+        spark.sql(f"CREATE CATALOG IF NOT EXISTS {config_parsed['catalog']}")
+        spark.sql(f"CREATE SCHEMA IF NOT EXISTS {config_parsed['catalog']}.{config_parsed['schema']}")
+        
+        if spark.catalog.tableExists(config_table):
+            # Merge into existing config table
+            merge_condition = " AND ".join([
+                f"target.{key} = source.{key}" for key in TABLE_CONFIG_MERGE_KEYS
+            ])
+            
+            delta_table = DeltaTable.forName(spark, config_table)
+            delta_table.alias("target").merge(
+                df_config.alias("source"),
+                merge_condition
+            ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
+        else:
+            # Create new config table
+            logger.info(f"Creating config table: {config_table}")
+            df_config.write.format("delta").saveAsTable(config_table)
+        
+        logger.info(f"Updated config table with {len(rows)} entries")
+        return len(rows)
+        
+    except Exception as e:
+        logger.error(f"Failed to update config table: {clean_error_message(str(e))}")
+        raise
 
 
 def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace_name: str, logger, max_scan_rows: int = 10000) -> dict:
@@ -394,19 +528,21 @@ def run_table_extraction(
     dbutils,
     target_table: str,
     workspace_name: str,
+    config_table: str = "",
     sample_count: int = 10,
     max_workers: int = 10,
     batch_size: int = 1000,
     retention_days: int = 90
 ) -> dict:
     """
-    Main entry point for table sample extraction.
+    Main entry point for table sample extraction with incremental processing.
     
     Args:
         spark: SparkSession
         dbutils: Databricks utilities
         target_table: Target table name (catalog.schema.table)
         workspace_name: Workspace identifier
+        config_table: Config table for incremental tracking (optional, empty = full load)
         sample_count: Samples per table (default: 10)
         max_workers: Parallel workers (default: 10)
         batch_size: Batch size for writes (default: 1000)
@@ -415,13 +551,12 @@ def run_table_extraction(
     Returns:
         Summary dict with extraction results
     """
-    from .utils import parse_target_table
-    
     logger = setup_logging("table_extractor")
     target = parse_target_table(target_table)
     
     logger.info(f"Workspace: {workspace_name}")
     logger.info(f"Target table: {target['full_name']}")
+    logger.info(f"Config table: {config_table or 'None (full load)'}")
     logger.info(f"Sample count: {sample_count}")
     logger.info(f"Max workers: {max_workers}")
     logger.info(f"Batch size: {batch_size}")
@@ -434,10 +569,10 @@ def run_table_extraction(
     # Housekeeping
     housekeeping_deleted = run_housekeeping(spark, target, retention_days, logger)
     
-    # Discover tables
-    tables = discover_tables(spark, logger)
+    # Discover all tables
+    all_tables = discover_tables(spark, logger)
     
-    if not tables:
+    if not all_tables:
         return {
             "status": "FAILED",
             "workspace": workspace_name,
@@ -445,14 +580,42 @@ def run_table_extraction(
             "error": "No accessible tables found in Unity Catalog"
         }
     
-    logger.info(f"Discovered {len(tables)} tables to sample")
+    logger.info(f"Discovered {len(all_tables)} total tables")
+    
+    # Incremental processing: filter to changed tables only
+    config_state = {}
+    if config_table:
+        config_state = load_config_state(spark, config_table, logger)
+        tables_to_process = get_changed_tables(all_tables, config_state, logger)
+    else:
+        tables_to_process = all_tables
+        logger.info("No config table specified - processing all tables (full load)")
+    
+    # Check if any tables need processing
+    if not tables_to_process:
+        logger.info("No tables have changed since last run - skipping extraction")
+        return {
+            "status": "SUCCESS",
+            "timestamp": datetime.now().isoformat(),
+            "workspace_name": workspace_name,
+            "target_table": target["full_name"],
+            "message": "No tables changed since last run",
+            "tables_discovered": len(all_tables),
+            "tables_changed": 0,
+            "tables_sampled": 0,
+            "tables_failed": 0,
+            "rows_written": 0,
+            "housekeeping_deleted": housekeeping_deleted
+        }
+    
+    logger.info(f"Processing {len(tables_to_process)} changed tables")
     
     # Extract samples
     start_time = datetime.now()
     
     total_written, successful, failed, batches_written = extract_and_write_incremental(
         spark=spark,
-        tables=tables,
+        tables=tables_to_process,
         sample_count=sample_count,
         workspace_name=workspace_name,
         max_workers=max_workers,
@@ -463,13 +626,23 @@ def run_table_extraction(
     
     extraction_duration = (datetime.now() - start_time).total_seconds()
     
+    # Update config table with processed tables
+    config_updated = 0
+    if config_table and tables_to_process:
+        try:
+            config_updated = update_config_table(spark, tables_to_process, config_table, logger)
+        except Exception as e:
+            logger.error(f"Failed to update config table: {clean_error_message(str(e))}")
+    
     if total_written == 0:
         return {
             "status": "FAILED",
             "workspace": workspace_name,
             "target": target["full_name"],
             "error": "No samples could be extracted from any table",
-            "tables_attempted": len(tables),
+            "tables_discovered": len(all_tables),
+            "tables_changed": len(tables_to_process),
+            "tables_attempted": len(tables_to_process),
             "tables_failed": failed
         }
     
@@ -480,15 +653,18 @@ def run_table_extraction(
         "timestamp": datetime.now().isoformat(),
         "workspace_name": workspace_name,
         "target_table": target["full_name"],
+        "config_table": config_table or None,
         "sample_count_per_table": sample_count,
         "max_workers": max_workers,
         "batch_size": batch_size,
         "retention_days": retention_days,
-        "tables_discovered": len(tables),
+        "tables_discovered": len(all_tables),
+        "tables_changed": len(tables_to_process),
         "tables_sampled": successful,
         "tables_failed": failed,
         "rows_written": total_written,
         "batches_written": batches_written,
+        "config_entries_updated": config_updated,
         "housekeeping_deleted": housekeeping_deleted,
         "extraction_duration_seconds": round(extraction_duration, 1),
         "total_rows_in_target": target_count
