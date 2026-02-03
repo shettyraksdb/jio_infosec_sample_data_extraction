@@ -57,5 +57,5 @@ resources:
         compute_type: "job_cluster_single_node"
 
       # Settings
-      timeout_seconds: 14400  # 4 hours
+      timeout_seconds: 172800  # 48 hours
       max_concurrent_runs: 1
