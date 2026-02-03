@@ -5,6 +5,7 @@ Extracts sample data from files stored in Unity Catalog Volumes.
 Supports CSV, JSON, Parquet, and text files.
 """
 
+import gc
 import json
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -54,7 +55,8 @@ def discover_volumes(spark, logger) -> list:
         volumes_df = spark.sql(query)
         volumes = []
         
-        for row in volumes_df.collect():
+        collected_rows = volumes_df.collect()
+        for row in collected_rows:
             catalog = row['volume_catalog']
             schema = row['volume_schema']
             volume_name = row['volume_name']
@@ -68,6 +70,10 @@ def discover_volumes(spark, logger) -> list:
                     "volume_type": row['volume_type'],
                     "volume_path": volume_path
                 })
+        
+        # Release memory from collected data
+        del collected_rows
+        gc.collect()
         
         return volumes
     except Exception as e:
@@ -146,6 +152,10 @@ def read_file_sample(spark, file_path: str, file_ext: str, sample_rows: int) -> 
         sample_df = df.limit(sample_rows)
         json_rows = sample_df.toJSON().collect()
         sample_json = json.dumps(json_rows)
+        
+        # Release memory from collected data
+        del json_rows
+        gc.collect()
         
         return sample_json, None
         

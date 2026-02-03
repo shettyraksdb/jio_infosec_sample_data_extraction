@@ -5,6 +5,7 @@ Extracts data from all accessible instances of PII configuration tables
 across Unity Catalogs and consolidates into a single target table.
 """
 
+import gc
 import json
 from datetime import datetime
 from functools import reduce
@@ -37,10 +38,17 @@ def find_table_instances(spark, table_name: str, logger) -> list:
         ORDER BY table_catalog, table_schema
     """
     try:
-        return [
+        collected_rows = spark.sql(query).collect()
+        result = [
             f"{row['table_catalog']}.{row['table_schema']}.{row['table_name']}"
-            for row in spark.sql(query).collect()
+            for row in collected_rows
         ]
+        
+        # Release memory from collected data
+        del collected_rows
+        gc.collect()
+        
+        return result
     except Exception as e:
         logger.error(f"Failed to find table instances: {clean_error_message(str(e))}")
         return []

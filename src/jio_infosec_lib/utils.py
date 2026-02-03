@@ -183,10 +183,10 @@ TABLE_CONFIG_SCHEMA = StructType([
 
 # Schemas/catalogs to exclude from discovery
 EXCLUDED_SCHEMAS = {
-    'information_schema', '__internal__', 'default', 'samples',
-    'accuweather', 'bakehouse', 'tpcds_sf1', 'nytaxi'
+    'information_schema', '__internal__', 'default',
+    'pii_data_classification'  # Exclude output schema only
 }
-EXCLUDED_CATALOG_PREFIXES = ('system', '__', 'jio_infosec_prod', 'samples')
+EXCLUDED_CATALOG_PREFIXES = ('system', '__')
 
 # Supported file extensions for volume extraction
 SUPPORTED_EXTENSIONS = {'.csv', '.json', '.parquet', '.txt', '.tsv'}

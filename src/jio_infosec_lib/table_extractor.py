@@ -5,6 +5,7 @@ Extracts N sample records from all accessible tables across Unity Catalogs
 and consolidates into a single target table with JSON-formatted sample data.
 """
 
+import gc
 import json
 import time
 from datetime import datetime
@@ -149,7 +150,8 @@ def get_latest_partition_filter(spark, table_info: dict, logger) -> str:
         
         # Get latest partition values
         df = spark.read.format("delta").table(full_name)
-        latest_row = df.agg(*[spark_max(col(c)).alias(c) for c in partition_cols]).collect()[0]
+        collected_agg = df.agg(*[spark_max(col(c)).alias(c) for c in partition_cols]).collect()
+        latest_row = collected_agg[0]
         
         # Build WHERE clause with proper escaping
         conditions = []
@@ -163,6 +165,10 @@ def get_latest_partition_filter(spark, table_info: dict, logger) -> str:
                 conditions.append(f"`{c}` = '{escaped_val}'")
             else:
                 conditions.append(f"`{c}` = {val}")
+        
+        # Release memory from collected data
+        del collected_agg, latest_row
+        gc.collect()
         
         partition_filter = " AND ".join(conditions)
         logger.debug(f"Table {full_name}: Using partition filter: {partition_filter}")
@@ -202,7 +208,8 @@ def discover_tables(spark, logger) -> list:
         tables_df = spark.sql(query)
         tables = []
         
-        for row in tables_df.collect():
+        collected_rows = tables_df.collect()
+        for row in collected_rows:
             catalog = row['table_catalog']
             schema = row['table_schema']
             table = row['table_name']
@@ -218,6 +225,10 @@ def discover_tables(spark, logger) -> list:
                     "format": data_format,
                     "last_altered": last_altered
                 })
+        
+        # Release memory from collected data
+        del collected_rows
+        gc.collect()
         
         return tables
     except Exception as e:
@@ -246,9 +257,14 @@ def load_config_state(spark, config_table: str, logger) -> dict:
         config_df = spark.table(config_table)
         state = {}
         
-        for row in config_df.collect():
+        collected_rows = config_df.collect()
+        for row in collected_rows:
             key = (row['catalog_name'], row['schema_name'], row['table_name'])
             state[key] = row['last_altered']
+        
+        # Release memory from collected data
+        del collected_rows
+        gc.collect()
         
         logger.info(f"Loaded config state for {len(state)} tables")
         return state
@@ -405,6 +421,11 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
         
         json_rows = df.toJSON().collect()
         sample_json = json.dumps(json_rows)
+        row_count = len(json_rows)
+        
+        # Release memory from collected JSON data
+        del json_rows
+        gc.collect()
         
         return {
             "success": True,
@@ -413,7 +434,7 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
             "schema_name": table_info["schema"],
             "table_name": table_info["table"],
             "sample_data": sample_json,
-            "row_count": len(json_rows)
+            "row_count": row_count
         }
         
     except Exception as e:
