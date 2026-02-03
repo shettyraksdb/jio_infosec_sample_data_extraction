@@ -33,28 +33,34 @@ display(catalogs_df)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 2. Check Catalog Workspace Bindings
+# MAGIC ## 2. Catalog Workspace Binding Info
 # MAGIC 
-# MAGIC Query the `system.access.catalog_workspace_bindings` table to see binding configuration.
+# MAGIC **Note:** Workspace-catalog bindings are managed via Catalog Explorer or CLI, not a system table.
+# MAGIC 
+# MAGIC Per [Databricks docs](https://docs.databricks.com/aws/en/catalogs/binding):
+# MAGIC - Use `databricks workspace-bindings get-bindings catalog <catalog-name>` to check bindings via CLI
+# MAGIC - Catalogs visible in `information_schema.catalogs` are accessible from this workspace
+# MAGIC - If a catalog has `isolation_mode = ISOLATED`, it's bound to specific workspaces only
 
 # COMMAND ----------
 
-# Check if the bindings table is accessible
-try:
-    bindings_df = spark.sql("""
-        SELECT 
-            catalog_name,
-            workspace_id,
-            binding_type
-        FROM system.access.catalog_workspace_bindings
-        ORDER BY catalog_name, workspace_id
-    """)
-    
-    print(f"Total bindings found: {bindings_df.count()}")
-    display(bindings_df)
-except Exception as e:
-    print(f"Could not query catalog_workspace_bindings: {str(e)}")
-    print("\nThis table may not be accessible. Trying alternative approach...")
+# Catalogs visible here = accessible from this workspace
+# (Workspace binding is enforced - if you can see it, you have access)
+print("Catalogs accessible from THIS workspace:")
+print("(If a catalog appears here, workspace binding allows access)\n")
+
+accessible_catalogs = spark.sql("""
+    SELECT 
+        catalog_name,
+        catalog_owner,
+        created_by,
+        created as created_at,
+        comment
+    FROM system.information_schema.catalogs
+    ORDER BY catalog_name
+""")
+
+display(accessible_catalogs)
 
 # COMMAND ----------
 
@@ -104,27 +110,46 @@ display(tables_summary)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 5. Catalog Isolation Mode Check
+# MAGIC ## 5. How to Check Workspace Bindings via CLI
+# MAGIC 
+# MAGIC Workspace bindings are NOT stored in a queryable system table.
+# MAGIC Use the Databricks CLI to check binding status:
+# MAGIC 
+# MAGIC ```bash
+# MAGIC # Check bindings for a specific catalog
+# MAGIC databricks workspace-bindings get-bindings catalog <catalog-name> --profile <profile>
+# MAGIC 
+# MAGIC # Update catalog isolation mode
+# MAGIC databricks catalogs update <catalog-name> --isolation-mode ISOLATED --profile <profile>
+# MAGIC 
+# MAGIC # Add workspace binding
+# MAGIC databricks workspace-bindings update-bindings catalog <catalog-name> \
+# MAGIC   --json '{"add": [{"workspace_id": 12345, "binding_type": "BINDING_TYPE_READ_WRITE"}]}' \
+# MAGIC   --profile <profile>
+# MAGIC ```
 
 # COMMAND ----------
 
-# Check catalog properties including isolation mode
-try:
-    catalog_props = spark.sql("""
-        SELECT 
-            catalog_name,
-            comment,
-            created_by,
-            updated
-        FROM system.information_schema.catalogs
-        WHERE catalog_name NOT IN ('system', 'main', 'hive_metastore')
-        ORDER BY catalog_name
-    """)
-    
-    print("User-created catalogs:")
-    display(catalog_props)
-except Exception as e:
-    print(f"Error: {str(e)}")
+# User-created catalogs (excluding system catalogs)
+print("User-created catalogs accessible from this workspace:")
+print("=" * 50)
+
+user_catalogs = spark.sql("""
+    SELECT 
+        catalog_name,
+        catalog_owner,
+        created_by,
+        created as created_at,
+        comment
+    FROM system.information_schema.catalogs
+    WHERE catalog_name NOT IN ('system', 'main', 'hive_metastore', 'samples')
+      AND catalog_name NOT LIKE '__databricks%'
+    ORDER BY catalog_name
+""")
+
+display(user_catalogs)
+
+print(f"\nTotal user catalogs accessible: {user_catalogs.count()}")
 
 # COMMAND ----------
 
