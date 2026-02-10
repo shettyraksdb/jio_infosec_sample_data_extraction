@@ -9,7 +9,7 @@ import gc
 import json
 import time
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
 
@@ -163,9 +163,11 @@ def get_latest_partition_filter(spark, table_info: dict, logger) -> str:
             if val is None:
                 conditions.append(f"`{c}` IS NULL")
             elif isinstance(val, str):
-                # Escape single quotes in string values
                 escaped_val = str(val).replace("'", "''")
                 conditions.append(f"`{c}` = '{escaped_val}'")
+            elif isinstance(val, (date, datetime)):
+                val_str = val.strftime("%Y-%m-%d") if isinstance(val, date) else val.strftime("%Y-%m-%d %H:%M:%S")
+                conditions.append(f"`{c}` = '{val_str}'")
             else:
                 conditions.append(f"`{c}` = {val}")
         
