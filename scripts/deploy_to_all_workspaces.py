@@ -521,7 +521,7 @@ def deploy_bundle(
     Returns:
         Tuple of (success, stdout, stderr)
     """
-    cmd = ["databricks", "bundle", "deploy", "-t", target]
+    cmd = ["databricks", "bundle", "deploy", "-t", target, "--auto-approve", "--force-lock"]
     
     if force:
         cmd.append("--force")
@@ -1051,6 +1051,54 @@ def save_report(report: DeploymentReport, output_path: Path) -> None:
     print(f"Report saved to: {output_path}")
 
 
+def save_failed_profiles_config(report: DeploymentReport, output_path: Path) -> Optional[Path]:
+    """
+    Save failed profiles to a config file for easy redeployment.
+    
+    Creates a file in the same format as profiles_config.json containing
+    only the profiles that failed deployment.
+    
+    Args:
+        report: The deployment report containing results
+        output_path: Directory where to save the failed profiles config
+        
+    Returns:
+        Path to the saved file, or None if no failures
+    """
+    # Collect failed profiles
+    failed_profiles = []
+    for result in report.results:
+        if result.status in [DeploymentStatus.FAILED, DeploymentStatus.VALIDATION_FAILED]:
+            failed_profiles.append({
+                "name": result.profile,
+                "host": result.host,
+                "auth_type": "oauth",
+                "comment": f"Failed: {result.error_reason or 'Unknown error'}"
+            })
+    
+    if not failed_profiles:
+        return None
+    
+    # Create the config structure
+    failed_config = {
+        "profiles": failed_profiles
+    }
+    
+    # Ensure output directory exists
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Save to file
+    failed_config_path = output_path / "failed_profiles_config.json"
+    with open(failed_config_path, 'w') as f:
+        json.dump(failed_config, f, indent=2)
+    
+    print(f"Failed profiles config saved to: {failed_config_path}")
+    print(f"  To redeploy failed workspaces, use:")
+    print(f"    python deploy_to_all_workspaces.py --profiles {','.join(p['name'] for p in failed_profiles)}")
+    
+    return failed_config_path
+
+
 def cleanup_old_reports(reports_dir: Path, max_age_days: int = 30) -> int:
     """
     Clean up deployment reports older than specified days.
@@ -1316,6 +1364,10 @@ Note: State conflicts are automatically handled (destroy & retry).
     
     # Save the report
     save_report(report, report_path)
+    
+    # Save failed profiles config for easy redeployment
+    if report.failed > 0:
+        save_failed_profiles_config(report, report_path.parent)
     
     # Clean up old reports (unless disabled)
     if not args.no_cleanup:

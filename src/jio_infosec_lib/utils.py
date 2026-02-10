@@ -7,7 +7,7 @@ import json
 import logging
 from threading import Lock
 from datetime import datetime, timedelta
-from pyspark.sql.types import StructType, StructField, StringType, TimestampType, LongType
+from pyspark.sql.types import StructType, StructField, StringType, TimestampType, LongType, DoubleType
 
 
 def setup_logging(name: str = __name__) -> logging.Logger:
@@ -176,6 +176,39 @@ TABLE_CONFIG_SCHEMA = StructType([
     StructField("_load_timestamp", TimestampType(), False)
 ])
 
+# Schema for job metrics logging (jio_infosec_prod.pii_data_classification)
+JOB_METRICS_SCHEMA = StructType([
+    StructField("job_id", StringType(), False),
+    StructField("job_type", StringType(), False),
+    StructField("workspace_name", StringType(), False),
+    StructField("status", StringType(), False),
+    StructField("start_time", TimestampType(), False),
+    StructField("end_time", TimestampType(), False),
+    StructField("duration_seconds", DoubleType(), True),
+    StructField("items_discovered", LongType(), True),
+    StructField("items_processed", LongType(), True),
+    StructField("items_successful", LongType(), True),
+    StructField("items_failed", LongType(), True),
+    StructField("rows_written", LongType(), True),
+    StructField("error_message", StringType(), True),
+    StructField("parameters", StringType(), True),
+    StructField("_load_timestamp", TimestampType(), False)
+])
+
+# Schema for job errors logging (jio_infosec_prod.pii_data_classification)
+JOB_ERRORS_SCHEMA = StructType([
+    StructField("job_id", StringType(), False),
+    StructField("job_type", StringType(), False),
+    StructField("workspace_name", StringType(), False),
+    StructField("item_type", StringType(), False),
+    StructField("catalog_name", StringType(), True),
+    StructField("schema_name", StringType(), True),
+    StructField("item_name", StringType(), True),
+    StructField("error_message", StringType(), True),
+    StructField("error_timestamp", TimestampType(), False),
+    StructField("_load_timestamp", TimestampType(), False)
+])
+
 
 # =============================================================================
 # CONSTANTS
@@ -204,6 +237,10 @@ PII_TABLE_MERGE_KEYS = {
 
 # Config table merge keys for incremental processing
 TABLE_CONFIG_MERGE_KEYS = ["catalog_name", "schema_name", "table_name"]
+
+# Job logging table names (jio_infosec_prod.pii_data_classification)
+JOB_METRICS_TABLE = "jio_infosec_prod.pii_data_classification.infosec_job_metrics"
+JOB_ERRORS_TABLE = "jio_infosec_prod.pii_data_classification.infosec_job_errors"
 
 
 # =============================================================================
@@ -351,6 +388,118 @@ def should_exclude_catalog_schema(catalog: str, schema: str) -> bool:
     if schema_lower in EXCLUDED_SCHEMAS:
         return True
     return False
+
+
+def log_job_metrics(spark, metrics: dict, logger) -> bool:
+    """
+    Write job metrics to Delta table jio_infosec_prod.pii_data_classification.infosec_job_metrics.
+
+    Args:
+        spark: SparkSession
+        metrics: Dict with keys: job_id, job_type, workspace_name, status, start_time,
+            end_time, duration_seconds, items_discovered, items_processed, items_successful,
+            items_failed, rows_written, error_message, parameters
+        logger: Logger instance
+
+    Returns:
+        True if write succeeded
+    """
+    try:
+        load_ts = datetime.now()
+        err_msg = metrics.get("error_message")
+        if err_msg and isinstance(err_msg, str):
+            err_msg = clean_error_message(err_msg)
+        row = {
+            "job_id": str(metrics["job_id"]),
+            "job_type": str(metrics["job_type"]),
+            "workspace_name": str(metrics["workspace_name"]),
+            "status": str(metrics["status"]),
+            "start_time": metrics["start_time"],
+            "end_time": metrics["end_time"],
+            "duration_seconds": float(metrics["duration_seconds"]) if metrics.get("duration_seconds") is not None else None,
+            "items_discovered": metrics.get("items_discovered"),
+            "items_processed": metrics.get("items_processed"),
+            "items_successful": metrics.get("items_successful"),
+            "items_failed": metrics.get("items_failed"),
+            "rows_written": metrics.get("rows_written"),
+            "error_message": err_msg,
+            "parameters": json.dumps(metrics.get("parameters", {})) if metrics.get("parameters") else None,
+            "_load_timestamp": load_ts,
+        }
+        df = spark.createDataFrame([row], JOB_METRICS_SCHEMA)
+        parsed = parse_target_table(JOB_METRICS_TABLE)
+        try:
+            spark.sql(f"CREATE CATALOG IF NOT EXISTS {parsed['catalog']}")
+            spark.sql(f"CREATE SCHEMA IF NOT EXISTS {parsed['catalog']}.{parsed['schema']}")
+        except Exception:
+            pass  # Catalog/schema may already exist; proceed with write
+
+        if spark.catalog.tableExists(JOB_METRICS_TABLE):
+            df.write.format("delta").mode("append").saveAsTable(JOB_METRICS_TABLE)
+        else:
+            df.write.format("delta").saveAsTable(JOB_METRICS_TABLE)
+        logger.info(f"Logged job metrics to {JOB_METRICS_TABLE}")
+        return True
+    except Exception as e:
+        logger.warning(f"Failed to log job metrics: {clean_error_message(str(e))}")
+        return False
+
+
+def log_job_errors(spark, errors: list, logger, batch_size: int = 5000) -> bool:
+    """
+    Write job errors to Delta table jio_infosec_prod.pii_data_classification.infosec_job_errors.
+
+    Args:
+        spark: SparkSession
+        errors: List of dicts with keys: job_id, job_type, workspace_name, item_type,
+            catalog_name, schema_name, item_name, error_message
+        logger: Logger instance
+        batch_size: Max errors per write (default 5000) to avoid memory issues
+
+    Returns:
+        True if write succeeded
+    """
+    if not errors:
+        return True
+    try:
+        load_ts = datetime.now()
+        for batch_start in range(0, len(errors), batch_size):
+            batch = errors[batch_start : batch_start + batch_size]
+            rows = []
+            for e in batch:
+                err_msg = e.get("error_message")
+                if err_msg and isinstance(err_msg, str):
+                    err_msg = clean_error_message(err_msg)
+                rows.append({
+                    "job_id": str(e["job_id"]),
+                    "job_type": str(e["job_type"]),
+                    "workspace_name": str(e["workspace_name"]),
+                    "item_type": str(e["item_type"]),
+                    "catalog_name": str(e["catalog_name"]) if e.get("catalog_name") is not None else None,
+                    "schema_name": str(e["schema_name"]) if e.get("schema_name") is not None else None,
+                    "item_name": str(e["item_name"])[:500] if e.get("item_name") is not None else None,
+                    "error_message": err_msg,
+                    "error_timestamp": e.get("error_timestamp", load_ts),
+                    "_load_timestamp": load_ts,
+                })
+            df = spark.createDataFrame(rows, JOB_ERRORS_SCHEMA)
+            parsed = parse_target_table(JOB_ERRORS_TABLE)
+            if batch_start == 0:
+                try:
+                    spark.sql(f"CREATE CATALOG IF NOT EXISTS {parsed['catalog']}")
+                    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {parsed['catalog']}.{parsed['schema']}")
+                except Exception:
+                    pass  # Catalog/schema may already exist; proceed with write
+
+            if spark.catalog.tableExists(JOB_ERRORS_TABLE):
+                df.write.format("delta").mode("append").saveAsTable(JOB_ERRORS_TABLE)
+            else:
+                df.write.format("delta").saveAsTable(JOB_ERRORS_TABLE)
+        logger.info(f"Logged {len(errors)} errors to {JOB_ERRORS_TABLE}")
+        return True
+    except Exception as e:
+        logger.warning(f"Failed to log job errors: {clean_error_message(str(e))}")
+        return False
 
 
 def run_housekeeping(spark, target_table: dict, retention_days: int, logger) -> int:

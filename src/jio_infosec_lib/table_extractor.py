@@ -8,6 +8,7 @@ and consolidates into a single target table with JSON-formatted sample data.
 import gc
 import json
 import time
+import uuid
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
@@ -22,6 +23,8 @@ from .utils import (
     validate_workspace_name,
     validate_extraction_params,
     ValidationError,
+    log_job_metrics,
+    log_job_errors,
     TABLE_SAMPLE_SCHEMA,
     TABLE_MERGE_KEYS,
     TABLE_CONFIG_SCHEMA,
@@ -201,6 +204,7 @@ def discover_tables(spark, logger) -> list:
             last_altered
         FROM system.information_schema.tables
         WHERE table_type IN ('MANAGED', 'EXTERNAL')
+          AND table_catalog = 'rs01_esprod'
         ORDER BY table_catalog, table_schema, table_name
     """
     
@@ -551,14 +555,20 @@ def extract_and_write_incremental(
         logger: Logger instance
         
     Returns:
-        Tuple of (total_written, successful, failed, batches_written)
+        Tuple of (total_written, successful, failed, batches_written, failed_results)
     """
     collector = ThreadSafeCollector()
     total = len(tables)
     total_written = 0
     batches_written = 0
+    failed_results = []
     load_timestamp = datetime.now()
-    
+
+    def add_failed_from_batch(batch):
+        for r in batch:
+            if not r.get("success"):
+                failed_results.append(r)
+
     def process_table(table_info):
         # Use retry logic for transient failures
         result = extract_with_retry(spark, table_info, sample_count, workspace_name, logger)
@@ -589,6 +599,7 @@ def extract_and_write_incremental(
             if pending_results >= batch_size:
                 batch_results = collector.get_and_clear_results()
                 if batch_results:
+                    add_failed_from_batch(batch_results)
                     try:
                         written = write_batch_to_target(spark, batch_results, target_table, load_timestamp, logger)
                         total_written += written
@@ -596,9 +607,10 @@ def extract_and_write_incremental(
                         logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
                     except Exception as e:
                         logger.error(f"Batch write failed: {clean_error_message(str(e))}")
-    
+
     remaining_results = collector.get_and_clear_results()
     if remaining_results:
+        add_failed_from_batch(remaining_results)
         try:
             written = write_batch_to_target(spark, remaining_results, target_table, load_timestamp, logger)
             total_written += written
@@ -606,9 +618,9 @@ def extract_and_write_incremental(
             logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
         except Exception as e:
             logger.error(f"Final batch write failed: {clean_error_message(str(e))}")
-    
+
     successful, failed, processed = collector.get_counts()
-    return total_written, successful, failed, batches_written
+    return total_written, successful, failed, batches_written, failed_results
 
 
 def run_table_extraction(
@@ -686,6 +698,24 @@ def run_table_extraction(
     all_tables = discover_tables(spark, logger)
     
     if not all_tables:
+        job_id = str(uuid.uuid4())
+        end_time = datetime.now()
+        log_job_metrics(spark, {
+            "job_id": job_id,
+            "job_type": "table_extraction",
+            "workspace_name": workspace_name,
+            "status": "FAILED",
+            "start_time": end_time,
+            "end_time": end_time,
+            "duration_seconds": 0,
+            "items_discovered": 0,
+            "items_processed": 0,
+            "items_successful": 0,
+            "items_failed": 0,
+            "rows_written": 0,
+            "error_message": "No accessible tables found in Unity Catalog",
+            "parameters": {},
+        }, logger)
         return {
             "status": "FAILED",
             "workspace": workspace_name,
@@ -707,6 +737,29 @@ def run_table_extraction(
     # Check if any tables need processing
     if not tables_to_process:
         logger.info("No tables have changed since last run - skipping extraction")
+        job_id = str(uuid.uuid4())
+        end_time = datetime.now()
+        log_job_metrics(spark, {
+            "job_id": job_id,
+            "job_type": "table_extraction",
+            "workspace_name": workspace_name,
+            "status": "SUCCESS",
+            "start_time": end_time,
+            "end_time": end_time,
+            "duration_seconds": 0,
+            "items_discovered": len(all_tables),
+            "items_processed": 0,
+            "items_successful": 0,
+            "items_failed": 0,
+            "rows_written": 0,
+            "error_message": None,
+            "parameters": {
+                "sample_count": sample_count,
+                "max_workers": max_workers,
+                "batch_size": batch_size,
+                "retention_days": retention_days,
+            },
+        }, logger)
         return {
             "status": "SUCCESS",
             "timestamp": datetime.now().isoformat(),
@@ -726,7 +779,7 @@ def run_table_extraction(
     # Extract samples
     start_time = datetime.now()
     
-    total_written, successful, failed, batches_written = extract_and_write_incremental(
+    total_written, successful, failed, batches_written, failed_results = extract_and_write_incremental(
         spark=spark,
         tables=tables_to_process,
         sample_count=sample_count,
@@ -736,8 +789,48 @@ def run_table_extraction(
         target_table=target,
         logger=logger
     )
-    
-    extraction_duration = (datetime.now() - start_time).total_seconds()
+
+    end_time = datetime.now()
+    extraction_duration = (end_time - start_time).total_seconds()
+    job_id = str(uuid.uuid4())
+
+    # Log metrics and errors to Delta tables
+    job_status = "FAILED" if total_written == 0 else "SUCCESS"
+    log_job_metrics(spark, {
+        "job_id": job_id,
+        "job_type": "table_extraction",
+        "workspace_name": workspace_name,
+        "status": job_status,
+        "start_time": start_time,
+        "end_time": end_time,
+        "duration_seconds": extraction_duration,
+        "items_discovered": len(all_tables),
+        "items_processed": len(tables_to_process),
+        "items_successful": successful,
+        "items_failed": failed,
+        "rows_written": total_written,
+        "error_message": "No samples could be extracted from any table" if total_written == 0 else None,
+        "parameters": {
+            "sample_count": sample_count,
+            "max_workers": max_workers,
+            "batch_size": batch_size,
+            "retention_days": retention_days,
+        },
+    }, logger)
+    if failed_results:
+        log_job_errors(spark, [
+            {
+                "job_id": job_id,
+                "job_type": "table_extraction",
+                "workspace_name": r["workspace_name"],
+                "item_type": "table",
+                "catalog_name": r.get("catalog_name"),
+                "schema_name": r.get("schema_name"),
+                "item_name": r.get("table_name"),
+                "error_message": r.get("error"),
+            }
+            for r in failed_results
+        ], logger)
     
     # Update config table with processed tables
     config_updated = 0

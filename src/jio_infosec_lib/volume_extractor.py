@@ -7,6 +7,7 @@ Supports CSV, JSON, Parquet, and text files.
 
 import gc
 import json
+import uuid
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
@@ -16,6 +17,8 @@ from .utils import (
     clean_error_message,
     setup_logging,
     run_housekeeping,
+    log_job_metrics,
+    log_job_errors,
     should_exclude_catalog_schema,
     VOLUME_SAMPLE_SCHEMA,
     VOLUME_MERGE_KEYS,
@@ -283,7 +286,7 @@ def extract_all_volume_samples(
         logger: Logger instance
         
     Returns:
-        Tuple of (total_written, successful, failed, files_processed)
+        Tuple of (total_written, successful, failed, files_processed, failed_results)
     """
     collector = ThreadSafeCollector()
     load_timestamp = datetime.now()
@@ -300,7 +303,7 @@ def extract_all_volume_samples(
     logger.info(f"Found {total} files to sample across {len(volumes)} volumes")
     
     if total == 0:
-        return 0, 0, 0, 0
+        return 0, 0, 0, 0, []
     
     def process_file(args):
         volume_info, file_info = args
@@ -322,15 +325,16 @@ def extract_all_volume_samples(
                 logger.debug(f"Extraction error: {clean_error_message(str(e))}")
     
     results = collector.get_and_clear_results()
+    failed_results = [r for r in results if not r.get("success")]
     if results:
         try:
             total_written = write_batch_to_target(spark, results, target_table, load_timestamp, logger)
             logger.info(f"Wrote {total_written} rows to target table")
         except Exception as e:
             logger.error(f"Write failed: {clean_error_message(str(e))}")
-    
+
     successful, failed, processed = collector.get_counts()
-    return total_written, successful, failed, processed
+    return total_written, successful, failed, processed, failed_results
 
 
 def run_volume_extraction(
@@ -382,6 +386,24 @@ def run_volume_extraction(
     volumes = discover_volumes(spark, logger)
     
     if not volumes:
+        job_id = str(uuid.uuid4())
+        end_time = datetime.now()
+        log_job_metrics(spark, {
+            "job_id": job_id,
+            "job_type": "volume_extraction",
+            "workspace_name": workspace_name,
+            "status": "FAILED",
+            "start_time": end_time,
+            "end_time": end_time,
+            "duration_seconds": 0,
+            "items_discovered": 0,
+            "items_processed": 0,
+            "items_successful": 0,
+            "items_failed": 0,
+            "rows_written": 0,
+            "error_message": "No accessible volumes found in Unity Catalog",
+            "parameters": {},
+        }, logger)
         return {
             "status": "FAILED",
             "workspace": workspace_name,
@@ -394,7 +416,7 @@ def run_volume_extraction(
     # Extract samples
     start_time = datetime.now()
     
-    total_written, successful, failed, files_processed = extract_all_volume_samples(
+    total_written, successful, failed, files_processed, failed_results = extract_all_volume_samples(
         spark=spark,
         dbutils=dbutils,
         volumes=volumes,
@@ -405,9 +427,49 @@ def run_volume_extraction(
         target_table=target,
         logger=logger
     )
-    
-    extraction_duration = (datetime.now() - start_time).total_seconds()
-    
+
+    end_time = datetime.now()
+    extraction_duration = (end_time - start_time).total_seconds()
+    job_id = str(uuid.uuid4())
+
+    # Log metrics and errors to Delta tables
+    job_status = "FAILED" if total_written == 0 else "SUCCESS"
+    log_job_metrics(spark, {
+        "job_id": job_id,
+        "job_type": "volume_extraction",
+        "workspace_name": workspace_name,
+        "status": job_status,
+        "start_time": start_time,
+        "end_time": end_time,
+        "duration_seconds": extraction_duration,
+        "items_discovered": len(volumes),
+        "items_processed": files_processed,
+        "items_successful": successful,
+        "items_failed": failed,
+        "rows_written": total_written,
+        "error_message": "No samples could be extracted from any volume" if total_written == 0 else None,
+        "parameters": {
+            "sample_rows": sample_rows,
+            "max_files_per_volume": max_files_per_volume,
+            "max_workers": max_workers,
+            "retention_days": retention_days,
+        },
+    }, logger)
+    if failed_results:
+        log_job_errors(spark, [
+            {
+                "job_id": job_id,
+                "job_type": "volume_extraction",
+                "workspace_name": r["workspace_name"],
+                "item_type": "file",
+                "catalog_name": r.get("catalog_name"),
+                "schema_name": r.get("schema_name"),
+                "item_name": r.get("file_path"),
+                "error_message": r.get("error"),
+            }
+            for r in failed_results
+        ], logger)
+
     if total_written == 0:
         return {
             "status": "FAILED",
