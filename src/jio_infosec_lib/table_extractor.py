@@ -204,7 +204,6 @@ def discover_tables(spark, logger) -> list:
             last_altered
         FROM system.information_schema.tables
         WHERE table_type IN ('MANAGED', 'EXTERNAL')
-          AND table_catalog = 'rs01_esprod'
         ORDER BY table_catalog, table_schema, table_name
     """
     

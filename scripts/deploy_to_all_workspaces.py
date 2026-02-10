@@ -22,6 +22,7 @@ Usage:
 import argparse
 import configparser
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -33,6 +34,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from enum import Enum
+
+logger = logging.getLogger(__name__)
 
 
 class DeploymentStatus(str, Enum):
@@ -582,7 +585,7 @@ def list_jobs(profile: str, host: str) -> list:
             timeout=120  # Increased timeout for large workspaces
         )
         if result.returncode != 0:
-            print(f"    [CLEANUP DEBUG] list_jobs failed: {result.stderr[:200] if result.stderr else 'No error message'}")
+            logger.debug("list_jobs failed: %s", result.stderr[:200] if result.stderr else "No error message")
             return []
         
         data = json.loads(result.stdout)
@@ -590,13 +593,13 @@ def list_jobs(profile: str, host: str) -> list:
             return data
         return data.get("jobs", []) if isinstance(data, dict) else []
     except subprocess.TimeoutExpired:
-        print(f"    [CLEANUP DEBUG] list_jobs timed out for {profile}")
+        logger.debug("list_jobs timed out for %s", profile)
         return []
     except json.JSONDecodeError as e:
-        print(f"    [CLEANUP DEBUG] JSON parse error: {e}")
+        logger.debug("JSON parse error: %s", e)
         return []
     except Exception as e:
-        print(f"    [CLEANUP DEBUG] list_jobs error: {e}")
+        logger.debug("list_jobs error: %s", e)
         return []
 
 
@@ -615,13 +618,13 @@ def delete_job(job_id: int, profile: str, host: str) -> bool:
             timeout=60  # Increased timeout
         )
         if result.returncode != 0:
-            print(f"    [CLEANUP DEBUG] delete_job {job_id} failed: {result.stderr[:100] if result.stderr else 'No error'}")
+            logger.debug("delete_job %s failed: %s", job_id, result.stderr[:100] if result.stderr else "No error")
         return result.returncode == 0
     except subprocess.TimeoutExpired:
-        print(f"    [CLEANUP DEBUG] delete_job {job_id} timed out")
+        logger.debug("delete_job %s timed out", job_id)
         return False
     except Exception as e:
-        print(f"    [CLEANUP DEBUG] delete_job {job_id} error: {e}")
+        logger.debug("delete_job %s error: %s", job_id, e)
         return False
 
 
@@ -641,10 +644,10 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
     jobs = list_jobs(profile, host)
     
     if not jobs:
-        print(f"    [CLEANUP DEBUG] No jobs returned from API for {profile}")
+        logger.debug("No jobs returned from API for %s", profile)
         return 0, 0
-    
-    print(f"    [CLEANUP DEBUG] Found {len(jobs)} total jobs in workspace")
+
+    logger.debug("Found %d total jobs in workspace", len(jobs))
     
     # Group jobs by name
     name_to_jobs = defaultdict(list)
@@ -654,9 +657,8 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
         job_id = job.get("job_id")
         created_time = job.get("created_time", 0)
         
-        # Debug: show job structure for first job
         if len(name_to_jobs) == 0 and job_name:
-            print(f"    [CLEANUP DEBUG] Sample job structure - name: '{job_name}', job_id: {job_id}")
+            logger.debug("Sample job structure - name: '%s', job_id: %s", job_name, job_id)
         
         # Filter by prefix (client-side validation since API --name does substring match)
         if job_prefix and not job_name.startswith(job_prefix):
@@ -673,11 +675,13 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
     duplicate_groups = {name: jobs for name, jobs in name_to_jobs.items() if len(jobs) > 1}
     total_duplicates = sum(len(jobs) - 1 for jobs in duplicate_groups.values())
     
-    print(f"    [CLEANUP DEBUG] Found {len(name_to_jobs)} unique job names, {len(duplicate_groups)} with duplicates ({total_duplicates} to delete)")
-    
+    logger.debug(
+        "Found %d unique job names, %d with duplicates (%d to delete)",
+        len(name_to_jobs), len(duplicate_groups), total_duplicates
+    )
     if duplicate_groups:
         for name, jobs in duplicate_groups.items():
-            print(f"    [CLEANUP DEBUG] '{name}' has {len(jobs)} copies")
+            logger.debug("'%s' has %d copies", name, len(jobs))
     
     # Find and delete duplicates
     deleted = 0
@@ -690,9 +694,8 @@ def cleanup_duplicate_jobs(profile: str, host: str, job_prefix: str = "jio_infos
         # Sort by created_time descending (newest first)
         job_list.sort(key=lambda x: x["created_time"], reverse=True)
         
-        print(f"    Keeping newest: {job_list[0]['job_id']} ({job_name}), deleting {len(job_list)-1} older copies")
-        
-        # Delete all except the newest (first one)
+        logger.info("Keeping newest: %s (%s), deleting %d older copies",
+                    job_list[0]["job_id"], job_name, len(job_list) - 1)
         for job in job_list[1:]:
             if delete_job(job["job_id"], profile, host):
                 print(f"    ✓ Deleted duplicate job: {job['job_id']} ({job_name})")

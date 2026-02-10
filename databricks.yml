@@ -67,6 +67,9 @@ variables:
   config_table:
     description: "Config table for tracking table extraction state (incremental processing)"
     default: "jio_infosec_prod.pii_data_classification.infosec_table_extraction_config"
+  discovery_catalog:
+    description: "Catalog to discover tables from (empty = all accessible catalogs, e.g. jio_enterprise_prod)"
+    default: ""
   # Volume Sample Extraction variables
   target_table_volumes:
     description: "Target table for volume sample data"
@@ -105,9 +108,6 @@ sync:
 
 # Include job configurations
 include:
-  - resources/jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
-  - resources/jio_infosec_dbx_table_sample_extracts_job.yml
-  - resources/jio_infosec_dbx_volume_sample_extracts_job.yml
   - resources/jio_infosec_dbx_table_volume_sample_extracts_workflow.yml
 
 # Targets
