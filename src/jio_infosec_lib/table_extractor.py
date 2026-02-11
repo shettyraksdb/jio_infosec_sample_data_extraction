@@ -279,36 +279,58 @@ def load_config_state(spark, config_table: str, logger) -> dict:
         return {}
 
 
-def get_changed_tables(tables: list, config_state: dict, logger) -> list:
+def load_target_state(spark, target_table: dict, logger) -> dict:
     """
-    Filter tables to only those that have changed since last run.
-    
-    Args:
-        tables: List of all discovered tables with last_altered
-        config_state: Dict mapping (catalog, schema, table) -> last_altered
-        logger: Logger instance
-        
-    Returns:
-        List of tables that are new or have been altered since last run
+    Load error_msg and sample_data from target table for incremental retry logic.
+    """
+    try:
+        if not spark.catalog.tableExists(target_table["full_name"]):
+            return {}
+        df = spark.table(target_table["full_name"]).select(
+            "catalog_name", "schema_name", "table_name", "error_msg", "sample_data"
+        )
+        state = {}
+        for row in df.collect():
+            key = (row["catalog_name"], row["schema_name"], row["table_name"])
+            state[key] = {"error_msg": row["error_msg"], "sample_data": row["sample_data"]}
+        return state
+    except Exception as e:
+        logger.warning(f"Failed to load target state: {clean_error_message(str(e))}")
+        return {}
+
+
+def _is_sample_empty(sample_data) -> bool:
+    """Check if sample_data is null, empty, or JSON empty array."""
+    if sample_data is None:
+        return True
+    s = str(sample_data).strip()
+    return s in ("", "[]", "null")
+
+
+def get_changed_tables(tables: list, config_state: dict, target_state: dict, logger) -> list:
+    """
+    Filter tables to those that need processing.
+    Includes: new, altered, previous error, or empty sample.
     """
     if not config_state:
-        # First run - process all tables
         logger.info("No previous config state - processing all tables")
         return tables
-    
+
     changed = []
     for table in tables:
-        key = (table['catalog'], table['schema'], table['table'])
+        key = (table["catalog"], table["schema"], table["table"])
         stored_last_altered = config_state.get(key)
-        current_last_altered = table.get('last_altered')
-        
+        current_last_altered = table.get("last_altered")
+
         if stored_last_altered is None:
-            # New table
             changed.append(table)
         elif current_last_altered is not None and current_last_altered > stored_last_altered:
-            # Table has been altered
             changed.append(table)
-    
+        else:
+            tgt = target_state.get(key)
+            if tgt and (tgt.get("error_msg") is not None or _is_sample_empty(tgt.get("sample_data"))):
+                changed.append(table)
+
     logger.info(f"Found {len(changed)} changed tables out of {len(tables)} total")
     return changed
 
@@ -728,9 +750,11 @@ def run_table_extraction(
     
     # Incremental processing: filter to changed tables only
     config_state = {}
+    target_state = {}
     if config_table:
         config_state = load_config_state(spark, config_table, logger)
-        tables_to_process = get_changed_tables(all_tables, config_state, logger)
+        target_state = load_target_state(spark, target, logger)
+        tables_to_process = get_changed_tables(all_tables, config_state, target_state, logger)
     else:
         tables_to_process = all_tables
         logger.info("No config table specified - processing all tables (full load)")
