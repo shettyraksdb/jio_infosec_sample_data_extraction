@@ -21,21 +21,25 @@ Automated extraction of PII configurations, table samples, and volume samples fr
 
 ## Overview
 
-This solution provides three automated extraction jobs that run across multiple Databricks workspaces:
+This solution provides a unified workflow with four sequential extraction tasks that run across multiple Databricks workspaces:
 
-| Job | Purpose | Schedule | Target Table |
-|-----|---------|----------|--------------|
-| **PII Config** | Consolidate PII tag mappings | Daily 3 AM IST | `infosec_dbx_pii_tag_*` |
-| **Table Samples** | Extract sample records from tables | Daily 4 AM IST | `infosec_dbx_table_sample_data` |
-| **Volume Samples** | Extract sample data from files | Daily 5 AM IST | `infosec_dbx_volume_sample_data` |
+| Task | Purpose | Execution Order | Target Table |
+|------|---------|-----------------|--------------|
+| **Table Samples** | Extract sample records from tables | 1st | `infosec_dbx_table_sample_data` |
+| **Volume Samples** | Extract sample data from files | 2nd (after table) | `infosec_dbx_volume_sample_data` |
+| **PII Column Mapping** | Consolidate PII column tag mappings | 3rd (parallel with mask) | `infosec_dbx_pii_tag_column_mapping` |
+| **PII Mask Mapping** | Consolidate PII masking configurations | 3rd (parallel with column) | `infosec_dbx_pii_tag_mask_mapping` |
+
+**Workflow Schedule**: Single daily run (default: 3 AM IST) executes all tasks sequentially on a shared cluster.
 
 ### Key Features
 
 - Multi-workspace deployment with single command
-- Automatic deduplication (keeps latest successful entry per table)
+- Automatic deduplication (keeps latest successful entry per item)
 - Configurable retention policies
 - Parallel processing for performance
 - Delta Lake MERGE for efficient updates
+- Sequential task execution with dependency management
 
 ---
 
@@ -57,17 +61,17 @@ This solution provides three automated extraction jobs that run across multiple 
 │   ┌─────────────────────────────────────────────────────────────────────┐   │
 │   │                    SHARED LIBRARY (UC Volume)                        │   │
 │   │   /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/  │
-│   │                    jio_infosec_lib-1.0.0-py3-none-any.whl           │   │
+│   │                    jio_infosec_lib-1.0.1-py3-none-any.whl           │   │
 │   └─────────────────────────────────────────────────────────────────────┘   │
 │                             │                                                │
-│          ┌──────────────────┼──────────────────┐                             │
-│          ▼                  ▼                  ▼                             │
-│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐                     │
-│   │ PII Config  │    │   Table     │    │   Volume    │                     │
-│   │    Job      │    │ Sample Job  │    │ Sample Job  │                     │
-│   └──────┬──────┘    └──────┬──────┘    └──────┬──────┘                     │
-│          │                  │                  │                             │
-│          └──────────────────┼──────────────────┘                             │
+│                             ▼                                                │
+│   ┌─────────────────────────────────────────────────────────────────────┐   │
+│   │              WORKFLOW (Sequential Execution)                         │   │
+│   │   Task 1: Table Samples → Task 2: Volume Samples →                  │   │
+│   │   Task 3a: PII Column Mapping ┐                                     │   │
+│   │   Task 3b: PII Mask Mapping   ┘ (parallel)                          │   │
+│   └─────────────────────────────────────────────────────────────────────┘   │
+│                             │                                                │
 │                             ▼                                                │
 │   ┌─────────────────────────────────────────────────────────────────────┐   │
 │   │                    TARGET DELTA TABLES                               │   │
@@ -178,11 +182,11 @@ python scripts/create_databricks_profiles.py --config scripts/profiles_config.js
 python scripts/build_protected_wheel.py
 
 # Upload to Unity Catalog Volume (repeat for each workspace)
-databricks fs cp dist/jio_infosec_lib-1.0.0-py3-none-any.whl \
+databricks fs cp dist/jio_infosec_lib-1.0.1-py3-none-any.whl \
   dbfs:/Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/ \
   --profile adb-dev --overwrite
 
-databricks fs cp dist/jio_infosec_lib-1.0.0-py3-none-any.whl \
+databricks fs cp dist/jio_infosec_lib-1.0.1-py3-none-any.whl \
   dbfs:/Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/ \
   --profile adb-prod --overwrite
 ```
@@ -204,8 +208,10 @@ python scripts/deploy_to_all_workspaces.py \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `run_as_identity` | **Required** | Service principal ID or user email for job execution |
+| `run_as_identity` | **Required** | Service principal ID or user email for workflow execution |
 | `notification_email` | `none@disabled.local` | Email for failure alerts (set to real email to enable) |
+| `schedule_cron` | `0 0 3 * * ?` | Workflow schedule (default: daily 3 AM) |
+| `schedule_timezone` | `Asia/Kolkata` | Timezone for workflow schedule |
 
 ### Table Sample Variables
 
@@ -213,10 +219,10 @@ python scripts/deploy_to_all_workspaces.py \
 |----------|---------|-------------|
 | `target_table_samples` | `jio_infosec_prod.pii_data_classification.infosec_dbx_table_sample_data` | Target Delta table |
 | `sample_count` | `10` | Number of sample rows per table |
-| `sample_schedule_cron` | `0 0 4 * * ?` | Cron schedule (daily 4 AM) |
 | `sample_batch_size` | `1000` | Tables processed per batch |
 | `sample_retention_days` | `90` | Days to retain old data |
-| `sample_max_workers` | `10` | Parallel extraction threads |
+| `sample_max_workers` | `5` | Parallel extraction threads |
+| `config_table` | `jio_infosec_prod.pii_data_classification.infosec_table_extraction_config` | Config table for incremental tracking |
 
 ### Volume Sample Variables
 
@@ -225,8 +231,8 @@ python scripts/deploy_to_all_workspaces.py \
 | `target_table_volumes` | `jio_infosec_prod.pii_data_classification.infosec_dbx_volume_sample_data` | Target Delta table |
 | `volume_sample_rows` | `10` | Sample rows per file |
 | `volume_max_files` | `5` | Max files to sample per volume |
-| `volume_schedule_cron` | `0 0 5 * * ?` | Cron schedule (daily 5 AM) |
 | `volume_retention_days` | `90` | Days to retain old data |
+| `volume_max_workers` | `5` | Parallel extraction threads |
 
 ### Cluster Configuration
 
@@ -271,10 +277,10 @@ python scripts/deploy_to_all_workspaces.py \
 ### Example 3: Deploy with Custom Schedule
 
 ```bash
-# Run table extraction at 6 AM UTC instead of default
+# Run workflow at 6 AM UTC instead of default 3 AM IST
 python scripts/deploy_to_all_workspaces.py \
   --var run_as_identity=sp-infosec-automation \
-  --var sample_schedule_cron="0 0 6 * * ?" \
+  --var schedule_cron="0 0 6 * * ?" \
   --var schedule_timezone="UTC" \
   --yes
 ```
@@ -289,51 +295,36 @@ python scripts/deploy_to_all_workspaces.py \
   --yes
 ```
 
-### Example 5: Manual Job Execution
+### Example 5: Manual Workflow Execution
 
 ```bash
 # Set profile
 export DATABRICKS_CONFIG_PROFILE=adb-prod
 
-# Run PII config extraction
-databricks bundle run jio_infosec_dbx_pii_config_table_extracts -t prod
-
-# Run table sample extraction
-databricks bundle run jio_infosec_dbx_table_sample_extracts -t prod
-
-# Run volume sample extraction  
-databricks bundle run jio_infosec_dbx_volume_sample_extracts -t prod
+# Run the entire workflow (all tasks)
+databricks bundle run jio_infosec_dbx_table_volume_sample_extracts_workflow -t prod
 ```
 
-### Example 6: Check Job Status
+### Example 6: Check Workflow Status
 
 ```bash
-# List recent job runs
-databricks jobs list --output json | jq '.jobs[] | select(.settings.name | contains("jio_infosec"))'
+# List recent workflow runs
+databricks jobs list --output json | jq '.jobs[] | select(.settings.name | contains("workflow"))'
 
-# Get specific job run details
+# Get specific workflow run details
 databricks runs get --run-id 12345
+
+# View task-level details
+databricks runs get --run-id 12345 --output json | jq '.tasks'
 ```
 
 ---
 
 ## Job Details
 
-### 1. PII Config Extraction
+The workflow runs four sequential tasks on a shared cluster:
 
-**Purpose**: Consolidates PII tag configuration tables from all Unity Catalogs.
-
-**Source Tables**:
-- `*.*.pii_tag_column_mapping` - Column-level PII tag assignments
-- `*.*.pii_tag_mask_mapping` - Masking function configurations
-
-**Target Tables**:
-- `infosec_dbx_pii_tag_column_mapping`
-- `infosec_dbx_pii_tag_mask_mapping`
-
-**Merge Keys**: `catalog_name`, `schema_name`, `table_name`, `column_name`
-
-### 2. Table Sample Extraction
+### 1. Table Sample Extraction (Task 1)
 
 **Purpose**: Extracts sample records from all accessible tables for data discovery.
 
@@ -356,7 +347,7 @@ workspace_name    STRING    - Source workspace
 error_msg         STRING    - Error message if failed
 ```
 
-### 3. Volume Sample Extraction
+### 2. Volume Sample Extraction (Task 2)
 
 **Purpose**: Extracts sample data from files stored in Unity Catalog Volumes.
 
@@ -382,6 +373,22 @@ workspace_name    STRING    - Source workspace
 error_msg         STRING    - Error if failed
 ```
 
+### 3. PII Config Extraction (Tasks 3a & 3b - Parallel)
+
+**Purpose**: Consolidates PII tag configuration tables from all Unity Catalogs.
+
+**Task 3a - Column Mapping**:
+- Source: `*.*.pii_tag_column_mapping`
+- Target: `infosec_dbx_pii_tag_column_mapping`
+- Merge keys: `catalog_name`, `schema_name`, `table_name`, `column_name`
+
+**Task 3b - Mask Mapping**:
+- Source: `*.*.pii_tag_mask_mapping`
+- Target: `infosec_dbx_pii_tag_mask_mapping`
+- Merge keys: `catalog_name`, `schema_name`, `table_name`, `tag_name`
+
+**Note**: Tasks 3a and 3b run in parallel after volume sampling completes.
+
 ---
 
 ## Project Structure
@@ -398,10 +405,8 @@ PII_extraction/
 │   ├── jio_infosec_dbx_table_sample_extracts.py
 │   └── jio_infosec_dbx_volume_sample_extracts.py
 │
-├── resources/                     # Job YAML configurations
-│   ├── jio_infosec_dbx_pii_config_table_extracts_job_cluster.yml
-│   ├── jio_infosec_dbx_table_sample_extracts_job.yml
-│   └── jio_infosec_dbx_volume_sample_extracts_job.yml
+├── resources/                     # Workflow YAML configuration
+│   └── jio_infosec_dbx_table_volume_sample_extracts_workflow.yml
 │
 ├── scripts/                       # Deployment and build scripts
 │   ├── build_protected_wheel.py   # Build wheel package
@@ -443,11 +448,14 @@ databricks fs ls dbfs:/Volumes/jio_infosec_prod/pii_data_classification/infosec_
 ### Check Job Logs
 
 ```bash
-# Get recent runs for a job
+# Get recent runs for the workflow
 databricks runs list --job-id <job_id> --limit 5 --output json
 
 # Get logs for a specific run
 databricks runs get-output --run-id <run_id>
+
+# Get task-specific logs
+databricks runs get --run-id <run_id> --output json | jq '.tasks[] | select(.task_key == "tsk_extract_table_samples")'
 ```
 
 ### Force Redeploy

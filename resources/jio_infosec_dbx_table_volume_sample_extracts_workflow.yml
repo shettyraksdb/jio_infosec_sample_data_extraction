@@ -41,7 +41,7 @@ resources:
           description: "Extract sample records from all accessible tables"
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_table_sample_extracts.py
             base_parameters:
@@ -60,7 +60,7 @@ resources:
             - task_key: tsk_extract_table_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_volume_sample_extracts.py
             base_parameters:
@@ -78,7 +78,7 @@ resources:
             - task_key: tsk_extract_volume_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
@@ -92,7 +92,7 @@ resources:
             - task_key: tsk_extract_volume_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:

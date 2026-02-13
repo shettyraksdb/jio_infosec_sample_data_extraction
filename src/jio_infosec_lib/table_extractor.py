@@ -35,6 +35,16 @@ from .utils import (
 
 
 # =============================================================================
+# CONSTANTS
+# =============================================================================
+
+RETRYABLE_ERROR_PATTERNS = (
+    "timeout", "connection", "unavailable", "throttl",
+    "rate limit", "temporary", "try again", "503", "504"
+)
+
+
+# =============================================================================
 # RETRY LOGIC
 # =============================================================================
 
@@ -75,12 +85,8 @@ def extract_with_retry(
         last_error = result.get("error", "Unknown error")
         
         # Check if error is retryable (transient errors)
-        retryable_errors = [
-            "timeout", "connection", "unavailable", "throttl",
-            "rate limit", "temporary", "try again", "503", "504"
-        ]
-        
-        is_retryable = any(err in last_error.lower() for err in retryable_errors)
+        last_error_lower = last_error.lower()
+        is_retryable = any(err in last_error_lower for err in RETRYABLE_ERROR_PATTERNS)
         
         if not is_retryable or attempt >= max_retries:
             # Non-retryable error or max retries reached
@@ -171,10 +177,6 @@ def get_latest_partition_filter(spark, table_info: dict, logger) -> str:
             else:
                 conditions.append(f"`{c}` = {val}")
         
-        # Release memory from collected data
-        del collected_agg, latest_row
-        gc.collect()
-        
         partition_filter = " AND ".join(conditions)
         logger.debug(f"Table {full_name}: Using partition filter: {partition_filter}")
         return partition_filter
@@ -231,10 +233,6 @@ def discover_tables(spark, logger) -> list:
                     "last_altered": last_altered
                 })
         
-        # Release memory from collected data
-        del collected_rows
-        gc.collect()
-        
         return tables
     except Exception as e:
         logger.error(f"Failed to discover tables: {clean_error_message(str(e))}")
@@ -259,18 +257,14 @@ def load_config_state(spark, config_table: str, logger) -> dict:
             logger.info(f"Config table {config_table} doesn't exist - first run, will process all tables")
             return {}
         
-        config_df = spark.table(config_table)
-        state = {}
+        # Optimized: Use collectAsMap instead of collect + loop
+        state_pairs = (spark.table(config_table)
+            .select("catalog_name", "schema_name", "table_name", "last_altered")
+            .rdd
+            .map(lambda r: ((r.catalog_name, r.schema_name, r.table_name), r.last_altered))
+            .collectAsMap())
         
-        collected_rows = config_df.collect()
-        for row in collected_rows:
-            key = (row['catalog_name'], row['schema_name'], row['table_name'])
-            state[key] = row['last_altered']
-        
-        # Release memory from collected data
-        del collected_rows
-        gc.collect()
-        
+        state = dict(state_pairs)
         logger.info(f"Loaded config state for {len(state)} tables")
         return state
         
@@ -286,14 +280,18 @@ def load_target_state(spark, target_table: dict, logger) -> dict:
     try:
         if not spark.catalog.tableExists(target_table["full_name"]):
             return {}
-        df = spark.table(target_table["full_name"]).select(
-            "catalog_name", "schema_name", "table_name", "error_msg", "sample_data"
-        )
-        state = {}
-        for row in df.collect():
-            key = (row["catalog_name"], row["schema_name"], row["table_name"])
-            state[key] = {"error_msg": row["error_msg"], "sample_data": row["sample_data"]}
-        return state
+        
+        # Optimized: Use map + collectAsMap
+        state_pairs = (spark.table(target_table["full_name"])
+            .select("catalog_name", "schema_name", "table_name", "error_msg", "sample_data")
+            .rdd
+            .map(lambda r: (
+                (r.catalog_name, r.schema_name, r.table_name),
+                {"error_msg": r.error_msg, "sample_data": r.sample_data}
+            ))
+            .collectAsMap())
+        
+        return dict(state_pairs)
     except Exception as e:
         logger.warning(f"Failed to load target state: {clean_error_message(str(e))}")
         return {}
@@ -415,6 +413,7 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
         Result dict with sample_data or error
     """
     full_path = table_info["full_path"]
+    logger.info(f"Processing table: {full_path}")
     
     try:
         # Check if Delta table with partitions - sample from latest partition
@@ -422,36 +421,29 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
         
         if partition_filter:
             # Delta with partitions - use CTE for partition pruning
-            # CTE ensures partition filter is applied first for optimal pruning
             df = spark.sql(f"""
                 WITH partitioned_data AS (
                     SELECT * FROM {full_path}
                     WHERE {partition_filter}
-                ),
-                limited_data AS (
-                    SELECT * FROM partitioned_data
-                    LIMIT {max_scan_rows}
                 )
-                SELECT * FROM limited_data
-                TABLESAMPLE ({sample_count} ROWS)
+                SELECT * FROM partitioned_data
+                TABLESAMPLE (0.1 PERCENT)
+                LIMIT {sample_count}
             """)
         else:
-            # Non-partitioned or non-Delta - use CTE approach
+            # Non-partitioned or non-Delta - use TABLESAMPLE then limit
             df = spark.sql(f"""
-                WITH limited_data AS (
-                    SELECT * FROM {full_path}
-                    LIMIT {max_scan_rows}
-                )
-                SELECT * FROM limited_data
-                TABLESAMPLE ({sample_count} ROWS)
+                SELECT * FROM {full_path}
+                TABLESAMPLE (0.1 PERCENT)
+                LIMIT {sample_count}
             """)
         
-        json_rows = df.toJSON().collect()
-        sample_json = json.dumps(json_rows)
-        row_count = len(json_rows)
+        row_dicts = [row.asDict(recursive=True) for row in df.collect()]
+        sample_json = json.dumps(row_dicts)
+        row_count = len(row_dicts)
         
-        # Release memory from collected JSON data
-        del json_rows
+        # Release memory from collected data
+        del row_dicts
         gc.collect()
         
         return {
@@ -494,6 +486,13 @@ def write_batch_to_target(spark, results: list, target_table: dict, load_timesta
     if not results:
         return 0
     
+    # Calculate batch metrics for monitoring
+    batch_json_size = sum(len(str(r.get('sample_data', ''))) for r in results)
+    logger.info(f"Batch stats: {len(results)} rows, {batch_json_size/1024/1024:.2f} MB")
+    
+    if batch_json_size > 50 * 1024 * 1024:  # 50MB
+        logger.warning(f"Large batch detected: {batch_json_size/1024/1024:.2f} MB - consider reducing batch_size")
+    
     rows = []
     for r in results:
         rows.append({
@@ -508,9 +507,13 @@ def write_batch_to_target(spark, results: list, target_table: dict, load_timesta
     
     df_batch = spark.createDataFrame(rows, TABLE_SAMPLE_SCHEMA)
     
+    # CRITICAL: Cache source DataFrame before merge
+    df_batch = df_batch.cache()
+    df_batch.count()  # Force materialization
+    
     try:
         if spark.catalog.tableExists(target_table['full_name']):
-            merge_condition = " AND ".join([f"target.{key} = source.{key}" for key in TABLE_MERGE_KEYS])
+            merge_condition = " AND ".join(f"target.{key} = source.{key}" for key in TABLE_MERGE_KEYS)
             
             delta_table = DeltaTable.forName(spark, target_table['full_name'])
             
@@ -552,6 +555,9 @@ def write_batch_to_target(spark, results: list, target_table: dict, load_timesta
     except Exception as e:
         logger.error(f"Failed to write batch: {clean_error_message(str(e))}")
         raise
+    finally:
+        # CRITICAL: Clean up cached DataFrame
+        df_batch.unpersist()
 
 
 def extract_and_write_incremental(
@@ -713,6 +719,15 @@ def run_table_extraction(
     # Set catalog and schema
     spark.sql(f"USE CATALOG {target['catalog']}")
     spark.sql(f"USE SCHEMA {target['schema']}")
+    
+    # Apply Delta merge optimizations
+    spark.conf.set("spark.databricks.delta.merge.enableLowShuffle", "true")
+    spark.conf.set("spark.databricks.delta.optimizeWrite.enabled", "true")
+    spark.conf.set("spark.databricks.delta.autoCompact.enabled", "true")
+    spark.conf.set("spark.sql.adaptive.enabled", "true")
+    spark.conf.set("spark.sql.adaptive.coalescePartitions.enabled", "true")
+    spark.conf.set("spark.sql.shuffle.partitions", "200")
+    logger.info("Applied Delta merge optimizations")
     
     # Housekeeping
     housekeeping_deleted = run_housekeeping(spark, target, retention_days, logger)
@@ -877,7 +892,13 @@ def run_table_extraction(
             "tables_failed": failed
         }
     
-    target_count = spark.table(target['full_name']).count()
+    # Skip expensive count - use approximate from Delta stats instead
+    try:
+        detail = spark.sql(f"DESCRIBE DETAIL {target['full_name']}").collect()[0]
+        target_count = detail.numFiles * 1000  # Rough estimate
+        logger.info(f"Target table has ~{target_count} rows (estimated)")
+    except Exception:
+        target_count = None  # Skip if unavailable
     
     return {
         "status": "SUCCESS",

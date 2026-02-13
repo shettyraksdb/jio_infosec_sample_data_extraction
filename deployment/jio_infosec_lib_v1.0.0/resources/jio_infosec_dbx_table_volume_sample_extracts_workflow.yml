@@ -1,0 +1,110 @@
+# Databricks Job Resource Configuration
+# Job: jio_infosec_dbx_table_volume_sample_extracts_workflow
+# Workflow: Table -> Volume -> PII (sequential tasks)
+# Compute: Job Cluster (single node - 1 driver + 1 worker)
+
+resources:
+  jobs:
+    jio_infosec_dbx_table_volume_sample_extracts_workflow:
+      name: "jio_infosec_dbx_table_volume_sample_extracts_workflow"
+      description: "Table and Volume sample extraction workflow with PII config consolidation"
+      
+      # Run as specified user or service principal
+      run_as:
+        service_principal_name: "${var.run_as_identity}"
+
+      # Schedule configuration (default: daily at 3 AM IST)
+      schedule:
+        quartz_cron_expression: "${var.schedule_cron}"
+        timezone_id: "${var.schedule_timezone}"
+        pause_status: UNPAUSED
+
+      # Email notifications on failure
+      email_notifications:
+        on_failure:
+          - "${var.notification_email}"
+
+      # Job cluster with single worker (shared across all tasks)
+      job_clusters:
+        - job_cluster_key: extraction_cluster
+          new_cluster:
+            spark_version: "${var.spark_version}"
+            node_type_id: "${var.node_type_id}"
+            num_workers: 1
+            runtime_engine: "PHOTON"
+            data_security_mode: "SINGLE_USER"
+
+      # Job tasks - Sequential: Table -> Volume -> PII
+      tasks:
+        # Task 1: Table Sample Extraction
+        - task_key: tsk_extract_table_samples
+          description: "Extract sample records from all accessible tables"
+          job_cluster_key: extraction_cluster
+          libraries:
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_table_sample_extracts.py
+            base_parameters:
+              sample_count: "${var.sample_count}"
+              target_table: "${var.target_table_samples}"
+              workspace_name: "${var.workspace_name}"
+              config_table: "${var.config_table}"
+              max_workers: "${var.sample_max_workers}"
+              batch_size: "${var.sample_batch_size}"
+              retention_days: "${var.sample_retention_days}"
+
+        # Task 2: Volume Sample Extraction (depends on Table)
+        - task_key: tsk_extract_volume_samples
+          description: "Extract sample data from files in all accessible volumes"
+          depends_on:
+            - task_key: tsk_extract_table_samples
+          job_cluster_key: extraction_cluster
+          libraries:
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_volume_sample_extracts.py
+            base_parameters:
+              target_table: "${var.target_table_volumes}"
+              workspace_name: "${var.workspace_name}"
+              sample_rows: "${var.volume_sample_rows}"
+              max_files_per_volume: "${var.volume_max_files}"
+              max_workers: "${var.volume_max_workers}"
+              retention_days: "${var.volume_retention_days}"
+
+        # Task 3a: PII Tag Column Mapping (depends on Volume)
+        - task_key: tsk_pii_tag_column_mapping
+          description: "Extract pii_tag_column_mapping from all catalogs"
+          depends_on:
+            - task_key: tsk_extract_volume_samples
+          job_cluster_key: extraction_cluster
+          libraries:
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
+            base_parameters:
+              source_table: "${var.source_table_1}"
+              target_table: "${var.target_table_1}"
+
+        # Task 3b: PII Tag Mask Mapping (depends on Volume, parallel with 3a)
+        - task_key: tsk_pii_tag_mask_mapping
+          description: "Extract pii_tag_mask_mapping from all catalogs"
+          depends_on:
+            - task_key: tsk_extract_volume_samples
+          job_cluster_key: extraction_cluster
+          libraries:
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+          notebook_task:
+            notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
+            base_parameters:
+              source_table: "${var.source_table_2}"
+              target_table: "${var.target_table_2}"
+
+      # Tags
+      tags:
+        project: "jio_infosec_table_volume_sample_extraction"
+        environment: "${var.env}"
+        compute_type: "job_cluster_single_node"
+
+      # Settings
+      timeout_seconds: 432000  # 5 days
+      max_concurrent_runs: 1
