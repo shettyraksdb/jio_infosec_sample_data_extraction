@@ -10,6 +10,7 @@ import json
 import time
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from delta.tables import DeltaTable
 
@@ -42,6 +43,33 @@ RETRYABLE_ERROR_PATTERNS = (
     "timeout", "connection", "unavailable", "throttl",
     "rate limit", "temporary", "try again", "503", "504"
 )
+
+
+# =============================================================================
+# JSON SERIALIZATION HELPERS
+# =============================================================================
+
+def json_serializer(obj):
+    """
+    Custom JSON serializer for objects not serializable by default.
+    Handles Decimal, datetime, date, and bytes objects.
+    
+    Args:
+        obj: Object to serialize
+        
+    Returns:
+        JSON-serializable representation of obj
+        
+    Raises:
+        TypeError: If object type is not supported
+    """
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, bytes):
+        return obj.decode('utf-8', errors='ignore')
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
 # =============================================================================
@@ -439,7 +467,7 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
             """)
         
         row_dicts = [row.asDict(recursive=True) for row in df.collect()]
-        sample_json = json.dumps(row_dicts)
+        sample_json = json.dumps(row_dicts, default=json_serializer)
         row_count = len(row_dicts)
         
         # Release memory from collected data
