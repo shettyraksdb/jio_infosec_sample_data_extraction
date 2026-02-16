@@ -481,7 +481,8 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
             "schema_name": table_info["schema"],
             "table_name": table_info["table"],
             "sample_data": sample_json,
-            "row_count": row_count
+            "row_count": row_count,
+            "last_altered": table_info.get("last_altered")
         }
         
     except Exception as e:
@@ -493,7 +494,8 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
             "table_name": table_info["table"],
             "error": clean_error_message(str(e)),
             "sample_data": None,
-            "row_count": 0
+            "row_count": 0,
+            "last_altered": table_info.get("last_altered")
         }
 
 
@@ -596,7 +598,8 @@ def extract_and_write_incremental(
     max_workers: int,
     batch_size: int,
     target_table: dict,
-    logger
+    config_table: str = "",
+    logger = None
 ) -> tuple:
     """
     Extract samples from tables in parallel and write incrementally.
@@ -662,6 +665,25 @@ def extract_and_write_incremental(
                         total_written += written
                         batches_written += 1
                         logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
+                        
+                        # Update config table for successful extractions in this batch
+                        if config_table:
+                            successful_tables = [r for r in batch_results if r.get("success")]
+                            if successful_tables:
+                                try:
+                                    config_updates = [
+                                        {
+                                            "catalog": r["catalog_name"],
+                                            "schema": r["schema_name"],
+                                            "table": r["table_name"],
+                                            "last_altered": r.get("last_altered")
+                                        }
+                                        for r in successful_tables
+                                    ]
+                                    updated_count = update_config_table(spark, config_updates, config_table, logger)
+                                    logger.info(f"Batch {batches_written}: Updated config for {updated_count} successful tables")
+                                except Exception as e:
+                                    logger.error(f"Config update failed for batch {batches_written}: {clean_error_message(str(e))}")
                     except Exception as e:
                         logger.error(f"Batch write failed: {clean_error_message(str(e))}")
 
@@ -673,6 +695,25 @@ def extract_and_write_incremental(
             total_written += written
             batches_written += 1
             logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
+            
+            # Update config table for successful extractions in final batch
+            if config_table:
+                successful_tables = [r for r in remaining_results if r.get("success")]
+                if successful_tables:
+                    try:
+                        config_updates = [
+                            {
+                                "catalog": r["catalog_name"],
+                                "schema": r["schema_name"],
+                                "table": r["table_name"],
+                                "last_altered": r.get("last_altered")
+                            }
+                            for r in successful_tables
+                        ]
+                        updated_count = update_config_table(spark, config_updates, config_table, logger)
+                        logger.info(f"Final batch {batches_written}: Updated config for {updated_count} successful tables")
+                    except Exception as e:
+                        logger.error(f"Config update failed for final batch: {clean_error_message(str(e))}")
         except Exception as e:
             logger.error(f"Final batch write failed: {clean_error_message(str(e))}")
 
@@ -855,6 +896,7 @@ def run_table_extraction(
         max_workers=max_workers,
         batch_size=batch_size,
         target_table=target,
+        config_table=config_table,
         logger=logger
     )
 
@@ -900,13 +942,7 @@ def run_table_extraction(
             for r in failed_results
         ], logger)
     
-    # Update config table with processed tables
-    config_updated = 0
-    if config_table and tables_to_process:
-        try:
-            config_updated = update_config_table(spark, tables_to_process, config_table, logger)
-        except Exception as e:
-            logger.error(f"Failed to update config table: {clean_error_message(str(e))}")
+    # Config table updates now happen incrementally per batch (no final update needed)
     
     if total_written == 0:
         return {
@@ -944,7 +980,6 @@ def run_table_extraction(
         "tables_failed": failed,
         "rows_written": total_written,
         "batches_written": batches_written,
-        "config_entries_updated": config_updated,
         "housekeeping_deleted": housekeeping_deleted,
         "extraction_duration_seconds": round(extraction_duration, 1),
         "total_rows_in_target": target_count
