@@ -1,7 +1,8 @@
 # Databricks Job Resource Configuration
 # Job: jio_infosec_dbx_table_volume_sample_extracts_workflow
 # Workflow: Table -> Volume -> PII (sequential tasks)
-# Compute: Job Cluster (single node - 1 driver + 1 worker)
+# Compute: Job Cluster (single node - 16 cores, driver only, no workers)
+# Schedule: Weekly on Saturday at 4 AM IST
 
 resources:
   jobs:
@@ -13,10 +14,10 @@ resources:
       run_as:
         service_principal_name: "${var.run_as_identity}"
 
-      # Schedule configuration (default: daily at 3 AM IST)
+      # Schedule configuration (weekly on Saturday at 4 AM IST)
       schedule:
-        quartz_cron_expression: "${var.schedule_cron}"
-        timezone_id: "${var.schedule_timezone}"
+        quartz_cron_expression: "0 0 4 ? * SAT"
+        timezone_id: "Asia/Kolkata"
         pause_status: UNPAUSED
 
       # Email notifications on failure
@@ -24,13 +25,13 @@ resources:
         on_failure:
           - "${var.notification_email}"
 
-      # Job cluster with single worker (shared across all tasks)
+      # Job cluster - Single node (16 cores, driver only, shared across all tasks)
       job_clusters:
         - job_cluster_key: extraction_cluster
           new_cluster:
             spark_version: "${var.spark_version}"
-            node_type_id: "${var.node_type_id}"
-            num_workers: 1
+            node_type_id: "Standard_D16as_v5"
+            num_workers: 0
             runtime_engine: "PHOTON"
             data_security_mode: "SINGLE_USER"
 
@@ -41,7 +42,7 @@ resources:
           description: "Extract sample records from all accessible tables"
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_table_sample_extracts.py
             base_parameters:
@@ -60,7 +61,7 @@ resources:
             - task_key: tsk_extract_table_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_volume_sample_extracts.py
             base_parameters:
@@ -78,7 +79,7 @@ resources:
             - task_key: tsk_extract_volume_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
@@ -92,7 +93,7 @@ resources:
             - task_key: tsk_extract_volume_samples
           job_cluster_key: extraction_cluster
           libraries:
-            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.1-py3-none-any.whl
+            - whl: /Volumes/jio_infosec_prod/pii_data_classification/infosec_libraries/jio_infosec_lib-1.0.0-py3-none-any.whl
           notebook_task:
             notebook_path: ../notebooks/jio_infosec_dbx_pii_config_table_extracts_consolidate.py
             base_parameters:
@@ -108,3 +109,5 @@ resources:
       # Settings
       timeout_seconds: 432000  # 5 days
       max_concurrent_runs: 1
+      queue:
+        enabled: false
