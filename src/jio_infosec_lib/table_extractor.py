@@ -805,13 +805,14 @@ def run_table_extraction(
     all_tables = discover_tables(spark, logger)
     
     if not all_tables:
+        logger.info("No accessible tables found in Unity Catalog - nothing to process")
         job_id = str(uuid.uuid4())
         end_time = datetime.now()
         log_job_metrics(spark, {
             "job_id": job_id,
             "job_type": "table_extraction",
             "workspace_name": workspace_name,
-            "status": "FAILED",
+            "status": "SUCCESS",
             "start_time": end_time,
             "end_time": end_time,
             "duration_seconds": 0,
@@ -820,14 +821,25 @@ def run_table_extraction(
             "items_successful": 0,
             "items_failed": 0,
             "rows_written": 0,
-            "error_message": "No accessible tables found in Unity Catalog",
-            "parameters": {},
+            "error_message": None,
+            "parameters": {
+                "sample_count": sample_count,
+                "max_workers": max_workers,
+                "batch_size": batch_size,
+                "retention_days": retention_days,
+            },
         }, logger)
         return {
-            "status": "FAILED",
-            "workspace": workspace_name,
-            "target": target["full_name"],
-            "error": "No accessible tables found in Unity Catalog"
+            "status": "SUCCESS",
+            "timestamp": datetime.now().isoformat(),
+            "workspace_name": workspace_name,
+            "target_table": target["full_name"],
+            "message": "No tables found to process",
+            "tables_discovered": 0,
+            "tables_sampled": 0,
+            "tables_failed": 0,
+            "rows_written": 0,
+            "housekeeping_deleted": housekeeping_deleted
         }
     
     logger.info(f"Discovered {len(all_tables)} total tables")
@@ -945,16 +957,36 @@ def run_table_extraction(
     # Config table updates now happen incrementally per batch (no final update needed)
     
     if total_written == 0:
-        return {
-            "status": "FAILED",
-            "workspace": workspace_name,
-            "target": target["full_name"],
-            "error": "No samples could be extracted from any table",
-            "tables_discovered": len(all_tables),
-            "tables_changed": len(tables_to_process),
-            "tables_attempted": len(tables_to_process),
-            "tables_failed": failed
-        }
+        # Determine if this is a real failure or just nothing to do
+        if successful == 0 and failed > 0:
+            # All tables failed - this IS an error
+            return {
+                "status": "FAILED",
+                "workspace": workspace_name,
+                "target": target["full_name"],
+                "error": f"All {failed} table(s) failed extraction",
+                "tables_discovered": len(all_tables),
+                "tables_changed": len(tables_to_process),
+                "tables_attempted": len(tables_to_process),
+                "tables_failed": failed
+            }
+        else:
+            # No tables to process or all already processed - SUCCESS
+            return {
+                "status": "SUCCESS",
+                "timestamp": datetime.now().isoformat(),
+                "workspace_name": workspace_name,
+                "target_table": target["full_name"],
+                "message": "No new samples to extract - all tables up to date",
+                "tables_discovered": len(all_tables),
+                "tables_changed": len(tables_to_process),
+                "tables_sampled": successful,
+                "tables_failed": failed,
+                "rows_written": 0,
+                "batches_written": batches_written,
+                "housekeeping_deleted": housekeeping_deleted,
+                "extraction_duration_seconds": round(extraction_duration, 1)
+            }
     
     # Skip expensive count - use approximate from Delta stats instead
     try:

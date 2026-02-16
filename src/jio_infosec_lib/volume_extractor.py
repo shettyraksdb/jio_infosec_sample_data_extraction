@@ -386,13 +386,14 @@ def run_volume_extraction(
     volumes = discover_volumes(spark, logger)
     
     if not volumes:
+        logger.info("No accessible volumes found in Unity Catalog - nothing to process")
         job_id = str(uuid.uuid4())
         end_time = datetime.now()
         log_job_metrics(spark, {
             "job_id": job_id,
             "job_type": "volume_extraction",
             "workspace_name": workspace_name,
-            "status": "FAILED",
+            "status": "SUCCESS",
             "start_time": end_time,
             "end_time": end_time,
             "duration_seconds": 0,
@@ -401,14 +402,26 @@ def run_volume_extraction(
             "items_successful": 0,
             "items_failed": 0,
             "rows_written": 0,
-            "error_message": "No accessible volumes found in Unity Catalog",
-            "parameters": {},
+            "error_message": None,
+            "parameters": {
+                "sample_rows": sample_rows,
+                "max_files_per_volume": max_files_per_volume,
+                "max_workers": max_workers,
+                "retention_days": retention_days,
+            },
         }, logger)
         return {
-            "status": "FAILED",
-            "workspace": workspace_name,
-            "target": target["full_name"],
-            "error": "No accessible volumes found in Unity Catalog"
+            "status": "SUCCESS",
+            "timestamp": datetime.now().isoformat(),
+            "workspace_name": workspace_name,
+            "target_table": target["full_name"],
+            "message": "No volumes found to process",
+            "volumes_discovered": 0,
+            "files_processed": 0,
+            "files_successful": 0,
+            "files_failed": 0,
+            "rows_written": 0,
+            "housekeeping_deleted": housekeeping_deleted
         }
     
     logger.info(f"Discovered {len(volumes)} volumes")
@@ -471,14 +484,34 @@ def run_volume_extraction(
         ], logger)
 
     if total_written == 0:
-        return {
-            "status": "FAILED",
-            "workspace": workspace_name,
-            "target": target["full_name"],
-            "error": "No samples could be extracted from any volume",
-            "volumes_discovered": len(volumes),
-            "files_attempted": files_processed
-        }
+        # Determine if this is a real failure or just nothing to do
+        if successful == 0 and failed > 0:
+            # All files failed - this IS an error
+            return {
+                "status": "FAILED",
+                "workspace": workspace_name,
+                "target": target["full_name"],
+                "error": f"All {failed} file(s) failed extraction",
+                "volumes_discovered": len(volumes),
+                "files_attempted": files_processed,
+                "files_failed": failed
+            }
+        else:
+            # No files to process or no volumes with files - SUCCESS
+            return {
+                "status": "SUCCESS",
+                "timestamp": datetime.now().isoformat(),
+                "workspace_name": workspace_name,
+                "target_table": target["full_name"],
+                "message": "No new samples to extract - no files found in volumes",
+                "volumes_discovered": len(volumes),
+                "files_processed": files_processed,
+                "files_successful": successful,
+                "files_failed": failed,
+                "rows_written": 0,
+                "housekeeping_deleted": housekeeping_deleted,
+                "extraction_duration_seconds": round(extraction_duration, 1)
+            }
     
     target_count = spark.table(target['full_name']).count()
     
