@@ -391,13 +391,9 @@ def update_config_table(spark, processed_tables: list, config_table: str, logger
         })
     
     df_config = spark.createDataFrame(rows, TABLE_CONFIG_SCHEMA)
-    config_parsed = parse_target_table(config_table)
-    
+
     try:
-        # Ensure catalog and schema exist
-        spark.sql(f"CREATE CATALOG IF NOT EXISTS {config_parsed['catalog']}")
-        spark.sql(f"CREATE SCHEMA IF NOT EXISTS {config_parsed['catalog']}.{config_parsed['schema']}")
-        
+        # Catalog and schema must already exist; only create table if missing
         if spark.catalog.tableExists(config_table):
             # Merge into existing config table
             merge_condition = " AND ".join([
@@ -660,62 +656,48 @@ def extract_and_write_incremental(
                 batch_results = collector.get_and_clear_results()
                 if batch_results:
                     add_failed_from_batch(batch_results)
-                    try:
-                        written = write_batch_to_target(spark, batch_results, target_table, load_timestamp, logger)
-                        total_written += written
-                        batches_written += 1
-                        logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
-                        
-                        # Update config table for successful extractions in this batch
-                        if config_table:
-                            successful_tables = [r for r in batch_results if r.get("success")]
-                            if successful_tables:
-                                try:
-                                    config_updates = [
-                                        {
-                                            "catalog": r["catalog_name"],
-                                            "schema": r["schema_name"],
-                                            "table": r["table_name"],
-                                            "last_altered": r.get("last_altered")
-                                        }
-                                        for r in successful_tables
-                                    ]
-                                    updated_count = update_config_table(spark, config_updates, config_table, logger)
-                                    logger.info(f"Batch {batches_written}: Updated config for {updated_count} successful tables")
-                                except Exception as e:
-                                    logger.error(f"Config update failed for batch {batches_written}: {clean_error_message(str(e))}")
-                    except Exception as e:
-                        logger.error(f"Batch write failed: {clean_error_message(str(e))}")
+                    written = write_batch_to_target(spark, batch_results, target_table, load_timestamp, logger)
+                    total_written += written
+                    batches_written += 1
+                    logger.info(f"Batch {batches_written}: Wrote {written} rows (total: {total_written})")
+
+                    if config_table:
+                        successful_tables = [r for r in batch_results if r.get("success")]
+                        if successful_tables:
+                            config_updates = [
+                                {
+                                    "catalog": r["catalog_name"],
+                                    "schema": r["schema_name"],
+                                    "table": r["table_name"],
+                                    "last_altered": r.get("last_altered")
+                                }
+                                for r in successful_tables
+                            ]
+                            updated_count = update_config_table(spark, config_updates, config_table, logger)
+                            logger.info(f"Batch {batches_written}: Updated config for {updated_count} successful tables")
 
     remaining_results = collector.get_and_clear_results()
     if remaining_results:
         add_failed_from_batch(remaining_results)
-        try:
-            written = write_batch_to_target(spark, remaining_results, target_table, load_timestamp, logger)
-            total_written += written
-            batches_written += 1
-            logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
-            
-            # Update config table for successful extractions in final batch
-            if config_table:
-                successful_tables = [r for r in remaining_results if r.get("success")]
-                if successful_tables:
-                    try:
-                        config_updates = [
-                            {
-                                "catalog": r["catalog_name"],
-                                "schema": r["schema_name"],
-                                "table": r["table_name"],
-                                "last_altered": r.get("last_altered")
-                            }
-                            for r in successful_tables
-                        ]
-                        updated_count = update_config_table(spark, config_updates, config_table, logger)
-                        logger.info(f"Final batch {batches_written}: Updated config for {updated_count} successful tables")
-                    except Exception as e:
-                        logger.error(f"Config update failed for final batch: {clean_error_message(str(e))}")
-        except Exception as e:
-            logger.error(f"Final batch write failed: {clean_error_message(str(e))}")
+        written = write_batch_to_target(spark, remaining_results, target_table, load_timestamp, logger)
+        total_written += written
+        batches_written += 1
+        logger.info(f"Final batch {batches_written}: Wrote {written} rows (total: {total_written})")
+
+        if config_table:
+            successful_tables = [r for r in remaining_results if r.get("success")]
+            if successful_tables:
+                config_updates = [
+                    {
+                        "catalog": r["catalog_name"],
+                        "schema": r["schema_name"],
+                        "table": r["table_name"],
+                        "last_altered": r.get("last_altered")
+                    }
+                    for r in successful_tables
+                ]
+                updated_count = update_config_table(spark, config_updates, config_table, logger)
+                logger.info(f"Final batch {batches_written}: Updated config for {updated_count} successful tables")
 
     successful, failed, processed = collector.get_counts()
     return total_written, successful, failed, batches_written, failed_results
