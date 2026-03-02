@@ -34,6 +34,11 @@ resources:
             num_workers: 0
             runtime_engine: "PHOTON"
             data_security_mode: "SINGLE_USER"
+            spark_conf:
+              spark.databricks.cluster.profile: "singleNode"
+              spark.master: "local[*]"
+            custom_tags:
+              ResourceClass: "SingleNode"
 
       # Job tasks - Sequential: Table -> Volume -> PII
       tasks:

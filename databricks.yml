@@ -57,13 +57,13 @@ variables:
     default: "0 0 4 * * ?"
   sample_max_workers:
     description: "Maximum parallel workers for sample extraction"
-    default: "5"
+    default: "1"
   sample_batch_size:
     description: "Number of tables to process before writing to target"
-    default: "1000"
+    default: "100"
   sample_retention_days:
     description: "Days to retain sample data (older data will be deleted)"
-    default: "90"
+    default: "900"
   config_table:
     description: "Config table for tracking table extraction state (incremental processing)"
     default: "jio_infosec_prod.pii_data_classification.infosec_table_extraction_config"

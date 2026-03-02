@@ -451,14 +451,14 @@ def extract_sample_as_json(spark, table_info: dict, sample_count: int, workspace
                     WHERE {partition_filter}
                 )
                 SELECT * FROM partitioned_data
-                TABLESAMPLE (0.1 PERCENT)
+                TABLESAMPLE (1 PERCENT)
                 LIMIT {sample_count}
             """)
         else:
             # Non-partitioned or non-Delta - use TABLESAMPLE then limit
             df = spark.sql(f"""
                 SELECT * FROM {full_path}
-                TABLESAMPLE (0.1 PERCENT)
+                TABLESAMPLE (1 PERCENT)
                 LIMIT {sample_count}
             """)
         
